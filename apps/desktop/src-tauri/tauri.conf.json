@@ -45,8 +45,17 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico", "icons/icon.icns", "icons/icon.png"],
-    "resources": ["resources/*.db"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.icns",
+      "icons/icon.png"
+    ],
+    "resources": [
+      "resources/*.db"
+    ],
     "windows": {
       "certificateThumbprint": null,
       "digestAlgorithm": "sha256",
@@ -56,7 +65,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlGRUEwOEE5RDgzRDQyRDYKUldUV1FqM1lxUWpxbjIyY0ZVMDh0THNMdUZpTFNpd1R2Sk9VdC9Pc2o2QkxxU3pBQmtlSzNFcCsK",
       "endpoints": [
         "https://github.com/AICode-World/DeskEnglish/releases/latest/download/latest.json"
       ],

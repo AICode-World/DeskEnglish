@@ -29,3 +29,10 @@ __pycache__/
 
 # 词库数据源缓存（CI 用 actions/cache，不入库）
 .cache/
+
+# 签名密钥：任何位置都不允许入库
+*.key
+*.key.pub
+*.pem
+tauri/*.key
+~/.tauri/
