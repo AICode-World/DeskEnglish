@@ -11,12 +11,15 @@ target/
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 
-# 内置词库：由 scripts/build_wordbanks.py 生成，不入库
-# 原因：二进制 SQLite 会污染 PR diff，且 CI 在编译前会重新生成。
-# 本地克隆后必须先跑 build_wordbanks.py，否则 include_bytes! 编译失败。
-apps/desktop/src-tauri/resources/*.db
-
-# 词库构建中间产物
+# 内置词库【入库】：resources/*.db 是产品数据，不是构建产物。
+# 入库理由：
+#   1. CI 无需下载 63MB ECDICT 原料，也不用装 py7zr 解压医学词典，减少构建失败点
+#   2. 克隆即可编译（db_seed.rs 用 include_bytes! 在编译期读取）
+#   3. 词库变更可通过 git diff/PR 审阅（用 scripts/ 下的脚本做可读性 diff）
+# 注意：更新词库后必须同时提升 SEED_VERSION 与 manifest.content_version，
+#       否则老用户收不到更新（scripts/check_wordbanks.py 会校验）
+#
+# 只忽略构建中间文件
 apps/desktop/src-tauri/resources/*.db.tmp
 
 # Python
@@ -27,7 +30,7 @@ __pycache__/
 .workbuddy/
 .openidea/
 
-# 词库数据源缓存（CI 用 actions/cache，不入库）
+# 词库数据源缓存（构建词库时下载的 ECDICT / 医学词典原料，不入库）
 .cache/
 
 # 签名密钥：任何位置都不允许入库

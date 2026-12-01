@@ -65,22 +65,20 @@ jobs:
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
-      # 数据源下载较慢，单独缓存，避免每次 CI 重下 63MB 的 ECDICT
-      - name: 缓存词库数据源
-        uses: actions/cache@v4
-        with:
-          path: .cache
-          key: wordbank-sources-${{ hashFiles('scripts/prepare_resources.sh') }}
-          restore-keys: wordbank-sources-
-
-      - name: 构建词库与专业词典
-        run: bash scripts/prepare_resources.sh
-
+      # 词库已入库（resources/*.db），无需下载数据源或现场生成。
+      # 这里只做一致性校验：确保 Rust 的 include_bytes! 引用、清单声明、
+      # 版本号（SEED_VERSION / content_version）三者一致。
       - name: 校验词库一致性
         run: python scripts/check_wordbanks.py
 
       - name: 校验文档链接
         run: python scripts/check_docs.py
+
+      - name: 校验搜索功能
+        run: python scripts/test_search.py
+
+      - name: 校验升级不丢数据
+        run: python scripts/test_upgrade.py
 
       - name: 前端类型检查
         run: pnpm --filter @desk-english/desktop typecheck
@@ -128,19 +126,7 @@ jobs:
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
-      # 词库必须在 cargo build 之前生成：
-      # db_seed.rs 用 include_bytes! 在编译期读取 resources/*.db
-      - name: 缓存词库数据源
-        uses: actions/cache@v4
-        with:
-          path: .cache
-          key: wordbank-sources-${{ hashFiles('scripts/prepare_resources.sh') }}
-          restore-keys: wordbank-sources-
-
-      - name: 构建词库与专业词典
-        shell: bash
-        run: bash scripts/prepare_resources.sh
-
+      # 词库已入库，checkout 后即可编译（db_seed.rs 的 include_bytes! 直接读取）
       - name: 校验词库
         run: python scripts/check_wordbanks.py
 
@@ -246,15 +232,9 @@ jobs:
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
-      - name: 缓存词库数据源
-        uses: actions/cache@v4
-        with:
-          path: .cache
-          key: wordbank-sources-${{ hashFiles('scripts/prepare_resources.sh') }}
-          restore-keys: wordbank-sources-
-
-      - name: 构建词库与专业词典
-        run: bash scripts/prepare_resources.sh
+      # 词库已入库，直接校验后编译
+      - name: 校验词库
+        run: python scripts/check_wordbanks.py
 
       - name: 初始化 Android 工程
         run: pnpm --filter @desk-english/desktop tauri android init
