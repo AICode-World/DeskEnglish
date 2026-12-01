@@ -180,8 +180,11 @@ jobs:
             Where-Object { $_.Name -notlike '*__uninstaller*' } |
             ForEach-Object { Copy-Item $_.FullName -Destination $out -Force }
 
-          # 自动更新包：*.nsis.zip / *.msi.zip 及其 .sig 签名
-          Get-ChildItem -Path $bundle -Recurse -Include *.nsis.zip,*.msi.zip,*.zip.sig |
+          # 自动更新签名：Tauri 2.x 实际产出的是 <安装包>.sig
+          # （如 DeskEnglish_0.1.0_x64-setup.exe.sig / .msi.sig），
+          # 而不是旧版本假设的 *.nsis.zip + *.zip.sig。
+          # 因此统一收集所有 .sig，并顺带收集可能存在的 .zip 更新包。
+          Get-ChildItem -Path $bundle -Recurse -Include *.sig,*.zip |
             ForEach-Object { Copy-Item $_.FullName -Destination $out -Force }
 
           # 便携版：主程序
@@ -195,19 +198,15 @@ jobs:
           }
           $files | Select-Object Name, Length | Format-Table -AutoSize
 
-          $hasUpdater = @($files | Where-Object { $_.Name -like '*.zip' }).Count -gt 0
-          $hasSig = @($files | Where-Object { $_.Name -like '*.sig' }).Count -gt 0
-          Write-Host "更新包: $hasUpdater / 签名: $hasSig"
-
-          if (-not $hasUpdater -or -not $hasSig) {
-            Write-Host "::error title=未生成更新包::缺少 .nsis.zip 或 .sig。"
-            Write-Host "上游「检查签名密钥」步骤应已报告原因："
-            Write-Host "  - Secret 名称不一致（区分大小写）"
-            Write-Host "  - Secret 建在 Environment 下但 workflow 未指定 environment"
-            Write-Host "  - 私钥内容被截断（应约 348 字符）"
-            Write-Host "bundle 目录实际内容："
+          # 至少需要 1 个 .sig 才能支撑自动更新
+          $sigs = @($files | Where-Object { $_.Name -like '*.sig' })
+          Write-Host "签名文件数量: $($sigs.Count)"
+          if ($sigs.Count -eq 0) {
+            Write-Host "::error title=未找到签名文件::bundle 中应存在 <安装包>.sig。"
+            Write-Host "上游「检查签名密钥」应已通过，若通过则说明 Tauri 未按预期产出签名。"
+            Write-Host "bundle 实际内容："
             Get-ChildItem -Path $bundle -Recurse -File |
-              Select-Object -First 20 FullName, Length | Format-Table -AutoSize
+              Select-Object -First 30 FullName, Length | Format-Table -AutoSize
             exit 1
           }
 
@@ -420,14 +419,22 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release
-          # 安装包 + 自动更新包（zip）+ 签名（sig）+ apk 都要上传，
-          # 缺 zip/sig 客户端就无法自动更新
+          # 收集所有需要上传的文件：
+          #   exe/msi/apk  安装包
+          #   sig          Tauri 2.x 的更新签名（<安装包>.sig）
+          #   zip          兼容旧版可能的更新包格式
           find dist -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.apk" \
-            -o -name "*.zip" -o -name "*.sig" \) -exec cp {} release/ \;
+            -o -name "*.zip" -o -name "*.sig" \) -exec cp {} release/ \; 2>/dev/null || true
           ls -la release
-          echo "---"
-          echo "更新包数量: $(find release -name '*.zip' | wc -l)"
-          echo "签名数量:   $(find release -name '*.sig' | wc -l)"
+          echo "--- 关键产物检查 ---"
+          echo "setup.exe 数量: $(find release -name '*-setup.exe' | wc -l)"
+          echo "签名数量:       $(find release -name '*.sig' | wc -l)"
+          echo "apk 数量:       $(find release -name '*.apk' | wc -l)"
+          # 至少要有一个带签名的安装包，否则自动更新无法工作
+          if [ "$(find release -name '*.sig' | wc -l)" -eq 0 ]; then
+            echo "::error title=Release 中缺少签名文件::自动更新将不可用"
+            exit 1
+          fi
 
       - name: 解析版本与说明
         id: meta
@@ -454,29 +461,48 @@ jobs:
 
       # 生成 Tauri 自动更新清单 latest.json
       # 客户端请求 releases/latest/download/latest.json 比对版本与签名
+      #
+      # 重要：Tauri 2.x 的更新包就是安装包本身，签名是 <安装包>.sig。
+      # CI 日志实证：
+      #   Finished 2 updater signatures at:
+      #     ...\bundle\msi\DeskEnglish_0.1.0_x64_en-US.msi.sig
+      #     ...\bundle\nsis\DeskEnglish_0.1.0_x64-setup.exe.sig
+      # 因此 platforms.windows-x86_64.url 指向 setup.exe，signature 取其 .sig 内容。
+      # NSIS 的 installMode 已在 tauri.conf.json 设为 passive，静默安装。
       - name: 生成 latest.json
         run: |
           set -euo pipefail
-          VERSION="${{ steps.meta.outputs.version }}"
-          PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          export VERSION PUB_DATE
+          export VERSION="${{ steps.meta.outputs.version }}"
+          export PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-          ZIP=$(find release -name '*.nsis.zip' | head -n1)
-          if [ -z "$ZIP" ]; then
-            echo "[WARN] 未找到 .nsis.zip 更新包，自动更新不可用"
-            echo '{}' > latest.json
-            exit 0
-          fi
-          if [ ! -f "$ZIP.sig" ]; then
-            echo "[WARN] 缺少签名 $ZIP.sig，自动更新不可用（检查 TAURI_SIGNING_PRIVATE_KEY）"
-            echo '{}' > latest.json
-            exit 0
+          # 优先 NSIS setup.exe（体积小、支持 passive 安装）
+          TARGET_PKG=""
+          for cand in $(find release -name '*-setup.exe' | sort); do
+            if [ -f "$cand.sig" ]; then TARGET_PKG="$cand"; break; fi
+          done
+
+          # 退路：如果没有 NSIS，用 MSI
+          if [ -z "$TARGET_PKG" ]; then
+            for cand in $(find release -name '*.msi' | sort); do
+              if [ -f "$cand.sig" ]; then TARGET_PKG="$cand"; break; fi
+            done
           fi
 
-          export ZIP_NAME="$(basename "$ZIP")"
-          export SIGNATURE="$(cat "$ZIP.sig")"
-          export DL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${ZIP_NAME}"
+          if [ -z "$TARGET_PKG" ]; then
+            echo "::error title=未找到可用的更新包或签名::"
+            echo "release 目录内容："
+            ls -la release
+            exit 1
+          fi
+
+          export PKG_NAME="$(basename "$TARGET_PKG")"
+          export SIGNATURE="$(cat "$TARGET_PKG.sig")"
+          export DL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${PKG_NAME}"
           export NOTES="$(node -e "process.stdout.write(JSON.stringify(require('fs').readFileSync('notes.md','utf8')))")"
+
+          echo "更新包: $PKG_NAME"
+          echo "下载地址: $DL_URL"
+          echo "签名长度: ${#SIGNATURE} 字符"
 
           node -e "
             const fs = require('fs');
@@ -492,6 +518,7 @@ jobs:
               },
             };
             fs.writeFileSync('latest.json', JSON.stringify(manifest, null, 2));
+            console.log('--- latest.json ---');
             console.log(fs.readFileSync('latest.json', 'utf8'));
           "
 
