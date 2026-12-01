@@ -34,29 +34,39 @@ pub static HIT_REGIONS: Mutex<Vec<HitRegion>> = Mutex::new(Vec::new());
 #[cfg(desktop)]
 mod desktop_impl {
     use super::HIT_REGIONS;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
     use tauri::WebviewWindow;
 
     /// 当前是否处于穿透模式（按住左键拖动时保留命中模式）
     static CLICKTHROUGH: Mutex<bool> = Mutex::new(false);
 
-    /// 初始化悬浮窗：启动后隐藏、不抢焦点（配置已在 tauri.conf.json）
+    /// 命中检测线程只启动一次，重复调用不会叠加轮询线程
+    static LOOP_RUNNING: AtomicBool = AtomicBool::new(false);
+
+    /// 初始化悬浮窗：启动后隐藏、默认置顶（配置已在 tauri.conf.json）
+    /// 不主动 set_focus：隐藏状态下抢焦点没有意义，还会打断用户当前输入
     pub fn init_pet_window(window: &WebviewWindow) -> Result<(), Box<dyn std::error::Error>> {
         window.hide()?;
-        window.set_focus()?;
-        // set_focus 后立刻取消焦点，避免启动时抢占用户输入
         window.set_always_on_top(true)?;
         Ok(())
     }
 
-    /// 设置全窗口穿透开关（必须和置顶成对切换，否则穿透后被其他窗口盖住）
+    /// 全窗口穿透开关。只切 ignore_cursor_events——
+    /// 置顶是独立的用户偏好（见 set_pinned），与穿透绑定会导致鼠标移到卡片上时
+    /// 窗口被降到其他窗口之后，表现就是「点不动、拖不动」。
     pub fn apply_clickthrough(
         window: &WebviewWindow,
         on: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         window.set_ignore_cursor_events(on)?;
-        window.set_always_on_top(on)?;
         *CLICKTHROUGH.lock().unwrap() = on;
+        Ok(())
+    }
+
+    /// 置顶开关：关掉后浮窗可被其他窗口正常盖住，不再一直压在最上层
+    pub fn set_pinned(window: &WebviewWindow, on: bool) -> Result<(), Box<dyn std::error::Error>> {
+        window.set_always_on_top(on)?;
         #[cfg(windows)]
         set_top_band(window, on)?;
         Ok(())
@@ -100,18 +110,31 @@ mod desktop_impl {
         false
     }
 
-    /// 判断逻辑坐标是否落在任一可交互矩形内
-    fn is_in_hit_region(x: i32, y: i32) -> bool {
-        HIT_REGIONS
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|r| x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height)
+    /// 判断屏幕光标（物理坐标）是否落在任一可交互矩形内。
+    /// 前端上报的是窗口内的 CSS 逻辑坐标，直接拿屏幕物理坐标比较会命中错误区域
+    /// （矩形会被当成贴在屏幕左上角），浮窗于是永久处于穿透状态：点不动也拖不动。
+    /// 这里先减去窗口原点、再除以缩放比，把光标换算回窗口内逻辑坐标。
+    fn cursor_in_hit_region(window: &WebviewWindow, cx: f64, cy: f64) -> bool {
+        let Ok(origin) = window.outer_position() else {
+            return false;
+        };
+        let scale = window.scale_factor().unwrap_or(1.0).max(f64::EPSILON);
+        let lx = (cx - origin.x as f64) / scale;
+        let ly = (cy - origin.y as f64) / scale;
+        HIT_REGIONS.lock().unwrap().iter().any(|r| {
+            lx >= r.x as f64
+                && lx <= (r.x + r.width) as f64
+                && ly >= r.y as f64
+                && ly <= (r.y + r.height) as f64
+        })
     }
 
     /// 命中检测循环（40ms 轮询）：根据光标位置动态切换穿透
     /// 前端就绪后调用，返回句柄由调用方保存在 Tauri state 中
     pub fn spawn_hit_test_loop(window: WebviewWindow) {
+        if LOOP_RUNNING.swap(true, Ordering::SeqCst) {
+            return;
+        }
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_millis(40));
             if !window.is_visible().unwrap_or(false) {
@@ -120,25 +143,22 @@ mod desktop_impl {
             if is_left_button_down() {
                 continue;
             }
-            // 当前处于穿透态时，检测光标是否进入命中矩形
+            let Ok(pos) = window.cursor_position() else {
+                continue;
+            };
+            let inside = cursor_in_hit_region(&window, pos.x, pos.y);
             let through = *CLICKTHROUGH.lock().unwrap();
-            if through {
-                if let Ok(pos) = window.cursor_position() {
-                    if is_in_hit_region(pos.x as i32, pos.y as i32) {
-                        let _ = apply_clickthrough(&window, false);
-                    }
-                }
-            } else if let Ok(pos) = window.cursor_position() {
-                if !is_in_hit_region(pos.x as i32, pos.y as i32) {
-                    let _ = apply_clickthrough(&window, true);
-                }
+            if through && inside {
+                let _ = apply_clickthrough(&window, false);
+            } else if !through && !inside {
+                let _ = apply_clickthrough(&window, true);
             }
         });
     }
 }
 
 #[cfg(desktop)]
-pub use desktop_impl::{apply_clickthrough, init_pet_window, spawn_hit_test_loop};
+pub use desktop_impl::{apply_clickthrough, init_pet_window, set_pinned, spawn_hit_test_loop};
 
 // ══════════════════════════════════════════════════════════
 // 移动端：空实现，保持接口一致
@@ -163,6 +183,14 @@ mod mobile_impl {
         Ok(())
     }
 
+    /// 移动端窗口层级由系统管理，置顶开关空实现
+    pub fn set_pinned(
+        _window: &WebviewWindow,
+        _on: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
+
     /// 移动端不启动命中检测循环
     pub fn spawn_hit_test_loop(_window: WebviewWindow) {}
 }
@@ -173,4 +201,4 @@ mod mobile_impl {
 #[allow(unused_imports)]
 pub use mobile_impl::init_pet_window;
 #[cfg(mobile)]
-pub use mobile_impl::{apply_clickthrough, spawn_hit_test_loop};
+pub use mobile_impl::{apply_clickthrough, set_pinned, spawn_hit_test_loop};

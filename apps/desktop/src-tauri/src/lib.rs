@@ -12,7 +12,7 @@ mod tts;
 #[cfg(desktop)]
 mod tray;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -53,6 +53,8 @@ pub fn run() {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
                         let _ = main_handle.hide();
+                        // 通知浮窗恢复置顶（设置窗口打开期间是临时取消置顶的）
+                        let _ = main_handle.emit("settings-hidden", ());
                     }
                 });
             }
@@ -77,7 +79,9 @@ pub fn run() {
             commands::hide_pet_window,
             commands::quit_app,
             commands::set_clickthrough,
+            commands::set_pinned,
             commands::set_hit_regions,
+            commands::hide_settings_window,
             commands::speak_text,
             commands::save_tokens,
             commands::load_tokens,

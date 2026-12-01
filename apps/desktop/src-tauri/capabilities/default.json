@@ -5,6 +5,10 @@
   "windows": ["pet", "main"],
   "permissions": [
     "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-set-focus",
     "sql:allow-load",
     "sql:allow-execute",
     "sql:allow-select",

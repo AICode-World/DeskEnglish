@@ -14,6 +14,8 @@ import {
   setDailyGoal,
   getCurrentBook,
   setCurrentBook,
+  getSetting,
+  setSetting,
   type WordRow,
 } from './db';
 import {
@@ -64,6 +66,39 @@ function openSearch(): void {
 function closeSearch(): void {
   showSearch.value = false;
   if (!isSettingsWindow) void reportHitRegions();
+}
+
+/** 卡片内浮层：词库切换 / 账号与同步 / 首次引导 */
+const showBooks = ref(false);
+const showAccount = ref(false);
+const showGuide = ref(false);
+
+type OverlayName = 'books' | 'account';
+
+function openOverlay(name: OverlayName): void {
+  showGuide.value = false;
+  if (name === 'books') {
+    showBooks.value = true;
+    void loadAllBookStats();
+  } else {
+    showAccount.value = true;
+  }
+  // 浮层上的按钮同样需要命中区：临时关闭穿透
+  if (!isSettingsWindow) void invoke('set_clickthrough', { on: false }).catch(() => {});
+}
+
+function closeOverlay(name: OverlayName): void {
+  if (name === 'books') showBooks.value = false;
+  else showAccount.value = false;
+  if (!isSettingsWindow) void reportHitRegions();
+}
+
+/** 关闭首次引导并记住，之后不再自动弹出 */
+async function dismissGuide(): Promise<void> {
+  showGuide.value = false;
+  await setSetting('onboarding_done', '1');
+  await nextTick();
+  await reportHitRegions();
 }
 
 /** ============ 版本与更新 ============ */
@@ -134,6 +169,9 @@ const showDefinition = ref(false);
 const aiText = ref('');
 const aiLoading = ref(false);
 
+/** 浮窗置顶：默认开；关掉后卡片不再压住其他程序窗口 */
+const pinned = ref(true);
+
 /** 状态栏：面向用户的短句，不暴露设备 ID 等内部信息 */
 const status = ref('准备中…');
 const statusWarn = ref(false);
@@ -162,6 +200,8 @@ const credentialValue = computed({
 /** 托盘事件解绑函数 */
 let unlisteners: UnlistenFn[] = [];
 let codeTimer: number | undefined;
+/** 命中矩形低频重报定时器（仅浮窗） */
+let hitTimer: number | undefined;
 
 /** 进度：已评分 / 本轮总数 */
 const progress = computed(() =>
@@ -174,8 +214,9 @@ onMounted(async () => {
     await initDb();
     await getSyncMeta(); // 确保设备元数据已初始化
 
-    // 加载可用词库
-    availableBooks.value = await listBookTags();
+    // 加载可用词库：按学习难度排序，界面顺序不随 SQL 返回顺序变化
+    availableBooks.value = sortBooks(await listBookTags());
+    void loadAllBookStats();
     
     // 恢复上次选中的词库
     const savedBook = await getCurrentBook();
@@ -233,11 +274,30 @@ onMounted(async () => {
 
     // 关键：浮窗配置 visible:false，必须主动显示，否则用户看不到窗口
     await invoke('show_pet_window');
+
+    // 首次使用：给出最小操作引导，用户关掉后不再出现
+    showGuide.value = (await getSetting('onboarding_done')) !== '1';
+
+    // 恢复上次的置顶偏好（默认置顶）
+    pinned.value = (await getSetting('window_pinned')) !== '0';
+    await invoke('set_pinned', { on: pinned.value }).catch(() => {});
+
     await nextTick();
     await reportHitRegions();
 
+    // 设置窗口显示期间浮窗已临时取消置顶，关闭设置后恢复用户的置顶偏好
+    unlisteners.push(
+      await listen('settings-hidden', () => {
+        if (!isSettingsWindow) {
+          void invoke('set_pinned', { on: pinned.value }).catch(() => {});
+        }
+      })
+    );
+
     window.addEventListener('resize', reportHitRegions);
     window.addEventListener('keydown', onKeydown);
+    // 释义展开、AI 文本流式增长都会改变卡片范围，低频重报保证命中矩形不过期
+    hitTimer = window.setInterval(() => void reportHitRegions(), 800);
 
     startAutoSync();
   } catch (err) {
@@ -254,24 +314,30 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', reportHitRegions);
   window.removeEventListener('keydown', onKeydown);
   if (codeTimer) window.clearInterval(codeTimer);
+  if (hitTimer) window.clearInterval(hitTimer);
 });
 
 /**
- * 上报卡片矩形给 Rust 命中检测线程。
+ * 上报可交互矩形给 Rust 命中检测线程。
  * 缺少这一步，HIT_REGIONS 为空 → 浮窗永远穿透 → 用户点不到任何按钮。
+ * 坐标是本窗口内的 CSS 逻辑像素，Rust 侧再按窗口原点和缩放比换算成屏幕坐标。
  */
 async function reportHitRegions(): Promise<void> {
-  const el = cardRef.value;
-  if (!el) return;
-  const r = el.getBoundingClientRect();
+  // 任一浮层铺满整窗：只报卡片矩形的话面板下半部分会被判定为空白而穿透，按钮点不动
+  const overlayOpen =
+    showSearch.value || showBooks.value || showAccount.value || showGuide.value;
+  const rect = overlayOpen
+    ? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
+    : cardRef.value?.getBoundingClientRect();
+  if (!rect) return;
   try {
     await invoke('set_hit_regions', {
       regions: [
         {
-          x: Math.round(r.left),
-          y: Math.round(r.top),
-          width: Math.round(r.width),
-          height: Math.round(r.height),
+          x: Math.round(rect.left),
+          y: Math.round(rect.top),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
         },
       ],
     });
@@ -304,6 +370,54 @@ async function switchBook(tag: string) {
   index.value = 0;
   await loadWords();
   statusDetail.value = `已切换到${getBookName(tag)}`;
+  // 从卡片浮层切换时收起列表；设置窗口里 showBooks 本就为 false
+  showBooks.value = false;
+  await nextTick();
+  await reportHitRegions();
+}
+
+/** 词库展示顺序：由易到难，避免小学词库排到 GRE 后面 */
+const BOOK_ORDER = [
+  'primary',
+  'middle_core',
+  'middle_full',
+  'high',
+  'cet4_high',
+  'cet4_mid',
+  'cet4_full',
+  'cet6',
+  'postgraduate',
+  'toefl',
+  'ielts',
+  'gre_abridged',
+  'gre_full',
+];
+
+function sortBooks(tags: string[]): string[] {
+  return [...tags].sort((a, b) => {
+    const ia = BOOK_ORDER.indexOf(a);
+    const ib = BOOK_ORDER.indexOf(b);
+    const ra = ia === -1 ? BOOK_ORDER.length : ia;
+    const rb = ib === -1 ? BOOK_ORDER.length : ib;
+    return ra - rb || a.localeCompare(b);
+  });
+}
+
+/**
+ * 补齐全部词库的统计。
+ * 设置页的词库卡片和浮窗里的词库列表都要显示词数，
+ * 只查当前词库会让其余卡片一直显示「—」。
+ */
+async function loadAllBookStats(): Promise<void> {
+  for (const tag of availableBooks.value) {
+    if (bookStats.value[tag]) continue;
+    try {
+      bookStats.value[tag] = await getBookStats(tag);
+    } catch (err) {
+      console.warn(`[DeskEnglish] 词库 ${tag} 统计失败:`, err);
+      bookStats.value[tag] = { total: 0 };
+    }
+  }
 }
 
 /** 获取词库显示名称 */
@@ -387,9 +501,11 @@ async function restartRound(): Promise<void> {
   status.value = loginUserId.value ? '已登录' : '离线学习';
 }
 
-/** 翻转释义 */
-function flip(): void {
+/** 翻转释义：展开后卡片可点区域变化，立刻重报命中矩形 */
+async function flip(): Promise<void> {
   showDefinition.value = !showDefinition.value;
+  await nextTick();
+  await reportHitRegions();
 }
 
 /** 播放发音 */
@@ -549,14 +665,26 @@ function doLogout(): void {
 /** 隐藏当前所在窗口：浮窗隐藏到托盘，设置窗口则关闭 */
 async function hideWindow(): Promise<void> {
   if (isSettingsWindow) {
-    await appWindow.hide();
+    // 走 Rust 命令：隐藏设置页的同时通知浮窗恢复置顶
+    await invoke('hide_settings_window');
   } else {
     await invoke('hide_pet_window');
   }
 }
 
+/** 置顶开关：关掉后浮窗不再一直压在其他窗口上方，偏好会记住 */
+async function togglePin(): Promise<void> {
+  pinned.value = !pinned.value;
+  await setSetting('window_pinned', pinned.value ? '1' : '0');
+  await invoke('set_pinned', { on: pinned.value }).catch(() => {});
+  status.value = pinned.value ? '浮窗已置顶' : '浮窗已取消置顶';
+  statusWarn.value = false;
+}
+
 /** 从浮窗的「···」打开独立设置窗口（普通窗口，可正常点击/移动/关闭） */
 async function openSettingsWindow(): Promise<void> {
+  // 置顶卡片会盖住设置页：显示设置前临时取消置顶，设置隐藏后再恢复
+  if (!isSettingsWindow) await invoke('set_pinned', { on: false }).catch(() => {});
   const settings = await TauriWindow.getByLabel('main');
   if (!settings) return;
   await settings.show();
@@ -749,6 +877,22 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
       <div class="drag-handle" @pointerdown="startWindowDrag">
         <span class="counter">{{ current ? `${index + 1} / ${words.length}` : `0 / ${words.length}` }}</span>
         <div class="handle-actions">
+          <button
+            class="icon-btn-mini"
+            :class="{ 'is-active': showAccount }"
+            @click="openOverlay('account')"
+            title="登录 / 注册 / 同步"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
+          </button>
+          <button
+            class="icon-btn-mini"
+            :class="{ 'is-active': pinned }"
+            @click="togglePin"
+            :title="pinned ? '取消置顶：让浮窗不再压住其他窗口' : '置顶浮窗'"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 2h6l-1 6 3 4v2H7v-2l3-4-1-6z"/></svg>
+          </button>
           <button class="icon-btn-mini" @click="hideWindow" title="隐藏到托盘">—</button>
           <button class="menu-dots" @click="openSettingsWindow" title="账号与设置">···</button>
         </div>
@@ -816,10 +960,107 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
         <button @click="loadMore">再学 10 个</button>
       </div>
 
-      <!-- 状态栏：用户友好文案，不含设备 ID -->
+      <!-- 状态栏：用户友好文案，不含设备 ID；右侧是词库切换入口 -->
       <div class="status-bar">
         <span class="status-dot" :class="{ warn: statusWarn }" />
-        <span>{{ status }}</span>
+        <span class="status-text">{{ status }}</span>
+        <button
+          class="book-chip"
+          :title="`切换词库 · 当前：${getBookName(currentBook)}`"
+          @click="openOverlay('books')"
+        >
+          {{ getBookName(currentBook) }}
+          <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- 词库切换浮层 -->
+    <div v-if="showBooks" class="panel-overlay" @click.self="closeOverlay('books')">
+      <div class="panel-card">
+        <div class="panel-head">
+          <span>切换词库</span>
+          <button class="panel-close" title="关闭" @click="closeOverlay('books')">×</button>
+        </div>
+        <div class="book-list">
+          <button
+            v-for="book in availableBooks"
+            :key="book"
+            class="book-row"
+            :class="{ active: currentBook === book }"
+            @click="switchBook(book)"
+          >
+            <span class="book-row-name">{{ getBookName(book) }}</span>
+            <span class="book-row-count">{{ bookStats[book]?.total ?? '—' }} 词</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 账号与同步浮层：入口就在卡片右上角，不必再进设置窗口 -->
+    <div v-if="showAccount" class="panel-overlay" @click.self="closeOverlay('account')">
+      <div class="panel-card account-card">
+        <div class="panel-head">
+          <span>账号与同步</span>
+          <button class="panel-close" title="关闭" @click="closeOverlay('account')">×</button>
+        </div>
+
+        <template v-if="loginUserId">
+          <div class="account-chip">
+            <div class="avatar">{{ accountLabel.slice(0, 1).toUpperCase() }}</div>
+            <div class="info">
+              <div class="name">{{ accountLabel }}</div>
+              <div class="desc">已登录 · 多设备同步已开启</div>
+            </div>
+          </div>
+          <button class="primary-btn" @click="doSync">立即同步</button>
+          <button class="ghost-btn" @click="doLogout">退出登录</button>
+        </template>
+
+        <template v-else>
+          <div class="auth-switch">
+            <span>{{ isRegistering ? '还没有账号？' : '已有账号？' }}</span>
+            <button @click="isRegistering = !isRegistering">
+              {{ isRegistering ? '去登录' : '去注册' }}
+            </button>
+          </div>
+          <input v-model="loginTarget" class="field" placeholder="手机号或邮箱" autocomplete="username" />
+          <div class="code-row">
+            <input
+              v-model="credentialValue"
+              class="field"
+              :type="loginMode === 'code' ? 'text' : 'password'"
+              :placeholder="loginMode === 'code' ? '验证码' : '密码'"
+              :inputmode="loginMode === 'code' ? 'numeric' : 'text'"
+              :maxlength="loginMode === 'code' ? 6 : undefined"
+            />
+            <button v-if="loginMode === 'code'" class="code-btn" :disabled="codeSending || codeCooldown > 0 || !loginTarget.trim()" @click="doSendCode">
+              {{ codeCooldown > 0 ? `${codeCooldown}s` : '发送' }}
+            </button>
+          </div>
+          <button class="primary-btn" @click="doLogin">{{ isRegistering ? '注册并登录' : '登录' }}</button>
+          <button class="mode-link" @click="loginMode = loginMode === 'code' ? 'password' : 'code'">
+            {{ loginMode === 'code' ? '改用密码登录' : '改用验证码登录' }}
+          </button>
+          <div class="overlay-note">未登录也能背单词；登录后可用同步与 AI 释义。</div>
+        </template>
+
+        <div v-if="statusDetail" class="overlay-status">{{ statusDetail }}</div>
+        <button class="panel-settings-link" @click="openSettingsWindow">打开完整设置窗口</button>
+      </div>
+    </div>
+
+    <!-- 首次使用引导：只出现一次 -->
+    <div v-if="showGuide" class="panel-overlay" @click.self="dismissGuide">
+      <div class="guide-card">
+        <div class="guide-title">先认识一下单词卡</div>
+        <ul class="guide-list">
+          <li>按住卡片顶部的把手可以拖动窗口</li>
+          <li>点单词或按空格显示释义，再按 1-4 评分</li>
+          <li>右上角图钉控制是否压在其他窗口上方</li>
+          <li>底部状态栏右侧可切换词库</li>
+        </ul>
+        <button class="primary-btn" @click="dismissGuide">知道了</button>
       </div>
     </div>
 
@@ -1220,358 +1461,186 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
   color: #b91c1c;
 }
 
-/* ===== 浮窗样式（保持原有）===== */
-.float-window {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  pointer-events: none;
-}
-
-.card {
-  width: 320px;
-  height: 440px;
-  background: rgba(255, 255, 255, 0.95);
-  backdrop-filter: blur(10px);
-  border-radius: 16px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
-  padding: 20px;
-  display: flex;
-  flex-direction: column;
-  pointer-events: auto;
-  position: relative;
-}
-
-.progress-track {
-  height: 4px;
-  background: #e5e7eb;
-  border-radius: 2px;
-  overflow: hidden;
-  margin-bottom: 12px;
-}
-
-.progress-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #4f46e5, #7c3aed);
-  transition: width 0.3s ease;
-}
-
-.drag-handle {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-  cursor: grab;
-  user-select: none;
-}
-
-.counter {
-  font-size: 13px;
-  color: #6b7280;
-  font-weight: 500;
-}
-
-.handle-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.icon-btn-mini {
-  width: 24px;
-  height: 24px;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  border-radius: 4px;
-  font-size: 16px;
-  line-height: 1;
-  color: #6b7280;
-}
-
-.icon-btn-mini:hover {
-  background: #f3f4f6;
-}
-
-.menu-dots {
-  width: 24px;
-  height: 24px;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  border-radius: 4px;
-  font-size: 18px;
-  line-height: 1;
-  color: #6b7280;
-}
-
-.menu-dots:hover {
-  background: #f3f4f6;
-}
-
-.word-stage {
+.status-text {
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 词库入口：状态栏右侧的小胶囊 */
+.book-chip {
+  display: inline-flex;
   align-items: center;
-  text-align: center;
-}
-
-.word {
-  font-size: 32px;
-  font-weight: 700;
-  color: #1f2937;
-  margin-bottom: 8px;
-}
-
-.phonetic {
-  font-size: 16px;
-  color: #6b7280;
-  margin-bottom: 20px;
-}
-
-.reveal-hint {
-  padding: 12px 24px;
-  background: #f3f4f6;
-  border-radius: 8px;
-  color: #6b7280;
-  font-size: 14px;
-  cursor: pointer;
-  transition: background 0.2s;
-}
-
-.reveal-hint:hover {
-  background: #e5e7eb;
-}
-
-.definition-panel {
-  width: 100%;
-}
-
-.definition-card {
-  padding: 16px;
-  background: #f9fafb;
-  border-radius: 8px;
-  margin-bottom: 12px;
-  font-size: 15px;
-  line-height: 1.6;
-  color: #374151;
-}
-
-.example {
-  display: block;
-  margin-top: 8px;
-  font-size: 13px;
-  color: #6b7280;
-  font-style: italic;
-}
-
-.ai-bubble {
-  padding: 12px;
-  background: #eff6ff;
-  border-radius: 8px;
-  border-left: 3px solid #3b82f6;
-}
-
-.ai-label {
-  display: block;
-  font-size: 12px;
-  color: #1e40af;
-  font-weight: 600;
-  margin-bottom: 4px;
-}
-
-.ai-text {
-  font-size: 13px;
-  color: #1e3a8a;
-  line-height: 1.5;
-  white-space: pre-wrap;
-}
-
-.ai-loading-dots::after {
-  content: '...';
-  animation: dots 1.5s steps(4, end) infinite;
-}
-
-@keyframes dots {
-  0%, 20% { content: ''; }
-  40% { content: '.'; }
-  60% { content: '..'; }
-  80%, 100% { content: '...'; }
-}
-
-.tool-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid #e5e7eb;
-}
-
-.icon-btn {
-  width: 36px;
-  height: 36px;
+  gap: 3px;
+  max-width: 112px;
+  margin-left: auto;
+  padding: 2px 8px;
   border: 1px solid #e5e7eb;
-  background: white;
-  border-radius: 8px;
+  border-radius: 999px;
+  background: #f9fafb;
+  color: #4b5563;
+  font-size: 11px;
   cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s;
-  color: #6b7280;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
-.icon-btn:hover {
+.book-chip:hover {
   border-color: #4f46e5;
   color: #4f46e5;
+  background: #eef2ff;
+}
+
+.book-chip svg {
+  flex-shrink: 0;
+}
+
+/* 置顶开启时高亮，状态一眼可辨 */
+.icon-btn-mini.is-active {
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+/* ===== 卡片内浮层：词库 / 账号 / 首次引导 ===== */
+.panel-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(15, 23, 42, 0.32);
+  z-index: 9998;
+  pointer-events: auto;
+}
+
+.panel-card {
+  width: 284px;
+  max-height: 400px;
+  padding: 14px;
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: 0 20px 60px rgba(15, 23, 42, 0.28);
+  display: flex;
+  flex-direction: column;
+}
+
+.account-card {
+  overflow-y: auto;
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #1f2937;
+}
+
+.panel-close {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: #f3f4f6;
+  color: #6b7280;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.panel-close:hover {
+  background: #e5e7eb;
+}
+
+.book-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.book-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   background: #f9fafb;
+  color: #374151;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
 }
 
-.icon-btn.is-active {
-  background: #4f46e5;
+.book-row:hover {
   border-color: #4f46e5;
-  color: white;
+  color: #4f46e5;
+  background: #eef2ff;
 }
 
-.spacer {
-  flex: 1;
+.book-row.active {
+  border-color: #4f46e5;
+  color: #4f46e5;
+  background: #eef2ff;
+  font-weight: 600;
 }
 
-.shortcut-hint {
-  font-size: 12px;
+.book-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.book-row-count {
+  flex-shrink: 0;
+  font-size: 11px;
   color: #9ca3af;
 }
 
-.grade-row {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.grade-btn {
-  padding: 10px 8px;
+.panel-settings-link {
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px;
   border: none;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
+  background: none;
+  color: #4f46e5;
+  font-size: 12px;
   cursor: pointer;
-  transition: all 0.2s;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
 }
 
-.grade-btn .key {
-  font-size: 16px;
-  font-weight: 700;
+.panel-settings-link:hover {
+  text-decoration: underline;
 }
 
-.grade-btn.again {
-  background: #fee2e2;
-  color: #dc2626;
+/* 首次引导 */
+.guide-card {
+  width: 284px;
+  padding: 16px;
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: 0 20px 60px rgba(15, 23, 42, 0.28);
 }
 
-.grade-btn.again:hover {
-  background: #fecaca;
-}
-
-.grade-btn.hard {
-  background: #fef3c7;
-  color: #d97706;
-}
-
-.grade-btn.hard:hover {
-  background: #fde68a;
-}
-
-.grade-btn.good {
-  background: #d1fae5;
-  color: #059669;
-}
-
-.grade-btn.good:hover {
-  background: #a7f3d0;
-}
-
-.grade-btn.easy {
-  background: #dbeafe;
-  color: #2563eb;
-}
-
-.grade-btn.easy:hover {
-  background: #bfdbfe;
-}
-
-.done-state {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  gap: 8px;
-}
-
-.done-icon {
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
-  background: #d1fae5;
-  color: #059669;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 8px;
-}
-
-.done-title {
-  font-size: 20px;
+.guide-title {
+  margin-bottom: 10px;
+  font-size: 15px;
   font-weight: 700;
   color: #1f2937;
 }
 
-.done-sub {
-  font-size: 14px;
-  color: #6b7280;
-  margin-bottom: 16px;
-}
-
-.done-state button {
-  padding: 10px 24px;
-  background: #4f46e5;
-  color: white;
-  border: none;
-  border-radius: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.status-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid #e5e7eb;
+.guide-list {
+  margin: 0 0 12px;
+  padding-left: 18px;
   font-size: 13px;
-  color: #6b7280;
-}
-
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #10b981;
-}
-
-.status-dot.warn {
-  background: #f59e0b;
+  line-height: 1.7;
+  color: #4b5563;
 }
 </style>

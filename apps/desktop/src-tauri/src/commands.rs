@@ -3,7 +3,7 @@
  */
 use crate::overlay::{self, HitRegion, HIT_REGIONS};
 use crate::tts;
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 /// 首次启动把内置词库导入运行时库（不覆盖已有复习数据）。
 /// 由前端 initDb() 显式调用，避免 setup 阶段的异步时序问题。
@@ -47,12 +47,33 @@ pub fn set_clickthrough(window: WebviewWindow, on: bool) -> Result<(), String> {
     overlay::apply_clickthrough(&window, on).map_err(|e| e.to_string())
 }
 
-/// 前端上报可交互矩形（逻辑坐标）
+/// 切换浮窗置顶（与点击穿透解耦）：关掉后浮窗不再压住其他程序窗口
+#[tauri::command]
+pub fn set_pinned(window: WebviewWindow, on: bool) -> Result<(), String> {
+    if window.label() != "pet" {
+        return Ok(());
+    }
+    overlay::set_pinned(&window, on).map_err(|e| e.to_string())
+}
+
+/// 前端上报可交互矩形（窗口内 CSS 逻辑坐标，由 overlay 换算成屏幕物理坐标）
 /// 前端在布局变化/窗口缩放时调用，例如卡片区域、按钮区域
 #[tauri::command]
 pub fn set_hit_regions(regions: Vec<HitRegion>) -> Result<(), String> {
     let mut guard = HIT_REGIONS.lock().map_err(|e| e.to_string())?;
     *guard = regions;
+    Ok(())
+}
+
+/// 隐藏设置窗口，并通知浮窗恢复置顶。
+/// 程序化 hide() 不会触发 CloseRequested，浮窗收不到恢复信号，
+/// 因此设置页的「关闭设置窗口」按钮统一走这个命令。
+#[tauri::command]
+pub fn hide_settings_window(app: AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        w.hide().map_err(|e| e.to_string())?;
+    }
+    let _ = app.emit("settings-hidden", ());
     Ok(())
 }
 
@@ -65,8 +86,6 @@ pub async fn speak_text(text: String) -> Result<(), String> {
 /// ============ 凭据存储 ============
 /// 开发阶段落盘到配置目录的 auth.json；生产环境应改用系统凭据管理器（keyring）。
 /// 风险提示：明文存储 token 在服务提权/文件被读取时可被窃取，发布前必须替换。
-
-use tauri::Manager;
 
 fn auth_file(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     let dir = app

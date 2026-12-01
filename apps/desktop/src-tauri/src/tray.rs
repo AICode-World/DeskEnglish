@@ -1,12 +1,13 @@
 /**
  * 系统托盘与全局快捷键
  * 托盘菜单：显示/隐藏浮窗、打开设置、退出
+ * 托盘左键直接弹出菜单（多数用户的本能操作）
  * 全局快捷键：Ctrl+Shift+D 切换浮窗显示
  */
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::TrayIconBuilder,
     App, Emitter, Manager,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
@@ -25,8 +26,8 @@ pub fn build_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     let _tray = TrayIconBuilder::new()
         .icon(tray_icon)
         .menu(&menu)
-        .show_menu_on_left_click(false)
-        .tooltip("DeskEnglish - 桌面背单词")
+        .show_menu_on_left_click(true)
+        .tooltip("DeskEnglish - 左键打开菜单")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => {
                 if let Some(w) = app.get_webview_window("pet") {
@@ -39,7 +40,11 @@ pub fn build_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             "settings" => {
-                // 设置是独立的普通窗口，直接显示，不触碰浮窗的穿透状态
+                // 设置是独立的普通窗口，直接显示；先临时取消浮窗置顶，
+                // 否则置顶卡片会一直盖住设置页。设置隐藏后由前端恢复。
+                if let Some(p) = app.get_webview_window("pet") {
+                    let _ = crate::overlay::set_pinned(&p, false);
+                }
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.show();
                     let _ = w.set_focus();
@@ -50,25 +55,6 @@ pub fn build_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
             }
             "quit" => app.exit(0),
             _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            // 左键单击托盘图标切换浮窗
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                let app = tray.app_handle();
-                if let Some(w) = app.get_webview_window("pet") {
-                    if w.is_visible().unwrap_or(false) {
-                        let _ = w.hide();
-                    } else {
-                        let _ = w.show();
-                        let _ = w.set_focus();
-                    }
-                }
-            }
         })
         .build(app)?;
 
