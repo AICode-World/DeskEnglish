@@ -1,13 +1,14 @@
 name: Release
 
 # 触发方式：
-#   1. push 到 v* 标签（例如 v0.2.0）—— 权威发布路径，打 tag 即出包
-#   2. 手动 workflow_dispatch，可选 bump 版本：先构建验证，再自动递增版本、
-#      打 tag 并推送；推送 tag 会触发一次新的（权威）运行来完成正式发布
+#   1. push 到 v* 标签（例如 v0.2.0）—— 人工推标签的权威发布路径
+#   2. 手动 workflow_dispatch：
+#      - bump != none：校验通过后递增版本、提交并推送 tag，
+#        本次运行内直接按新 tag 构建并发布。
+#        注意：GITHUB_TOKEN 推送的 tag 不会触发新的工作流运行，
+#        因此不能再依赖「tag push 触发第二次运行」的旧设计。
+#      - bump = none：只构建验证，不发布
 #   3. PR —— 只做校验，不构建不发布
-#
-# 说明：手动 bump 这条路径只负责"产生 tag"，不直接发 Release，
-# 避免同一次发布出现两个 Release 或产物与 tag 不一致。
 on:
   push:
     tags:
@@ -50,8 +51,30 @@ jobs:
   verify:
     name: Verify (wordbanks + typecheck)
     runs-on: ubuntu-latest
+    outputs:
+      # 手动 bump 时为新 tag（如 v0.2.0）；其余触发方式为空
+      tag: ${{ steps.bump.outputs.tag }}
+      version: ${{ steps.bump.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          # 需要完整历史才能 rebase + 推 tag
+          fetch-depth: 0
+
+      - name: 显示发布参数
+        run: |
+          echo "event=${{ github.event_name }} ref=${{ github.ref_name }} bump=${{ inputs.bump }}"
+          {
+            echo "### 发布参数"
+            echo ""
+            echo "- 触发方式：\`${{ github.event_name }}\`"
+            echo "- 触发引用：\`${{ github.ref_name }}\`"
+            echo "- 版本递增：\`${{ inputs.bump || 'none' }}\`"
+            echo ""
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.bump }}" = "none" ]; then
+              echo "> 本次只构建验证，不会打 tag、不会发布。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: pnpm/action-setup@v5
 
@@ -85,6 +108,87 @@ jobs:
       - name: 前端类型检查
         run: pnpm --filter @desk-english/desktop typecheck
 
+      # 手动发布：全部校验通过后再改版本并打 tag，
+      # 校验失败时不会在 main 上留下半成品提交。
+      # 后续 build 任务按这里产出的 tag 检出源码，
+      # 保证安装包内嵌版本与 tag 一致。
+      - name: 递增版本并打 tag
+        if: github.event_name == 'workflow_dispatch' && inputs.bump != 'none'
+        id: bump
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+
+          if [ "$GITHUB_REF_NAME" != "main" ]; then
+            echo "::error title=分支不允许::版本递增只能从 main 触发，当前为 $GITHUB_REF_NAME"
+            exit 1
+          fi
+
+          # 基于最新 main 计算，避免与刚合并的提交冲突
+          git pull --rebase origin main
+
+          NEW=$(node -e '
+          const fs = require("fs");
+          const v = JSON.parse(fs.readFileSync("package.json", "utf8")).version.split(".").map(Number);
+          const b = process.env.BUMP;
+          const n = b === "major" ? [v[0] + 1, 0, 0]
+                  : b === "minor" ? [v[0], v[1] + 1, 0]
+                  : b === "patch" ? [v[0], v[1], v[2] + 1]
+                  : null;
+          if (!n) { console.error("未知的递增类型: " + b); process.exit(1); }
+          process.stdout.write(n.join("."));
+          ')
+
+          if [ -z "$NEW" ]; then
+            echo "::error title=版本号解析失败::"
+            exit 1
+          fi
+
+          # 标签已存在时提前失败，避免 main 已改动但 tag 推不上去
+          if git ls-remote --exit-code --tags origin "refs/tags/v${NEW}" >/dev/null 2>&1; then
+            echo "::error title=标签已存在::v${NEW} 已存在，请换一个递增级别"
+            exit 1
+          fi
+
+          NEW="$NEW" node -e '
+          const fs = require("fs");
+          const ver = process.env.NEW;
+          const files = [
+            "package.json",
+            "apps/desktop/package.json",
+            "apps/desktop/src-tauri/tauri.conf.json",
+            "apps/desktop/src-tauri/Cargo.toml",
+          ];
+          for (const f of files) {
+            let s = fs.readFileSync(f, "utf8");
+            if (f.endsWith(".toml")) {
+              s = s.replace(/^version = "[^"]+"/m, `version = "${ver}"`);
+            } else {
+              s = s.replace(/"version":\s*"[^"]+"/, `"version": "${ver}"`);
+            }
+            fs.writeFileSync(f, s);
+            console.log("updated", f, "->", ver);
+          }
+          '
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(release): v${NEW}"
+          git tag "v${NEW}"
+          git push origin HEAD:main
+          git push origin "v${NEW}"
+
+          echo "tag=v${NEW}" >> "$GITHUB_OUTPUT"
+          echo "version=${NEW}" >> "$GITHUB_OUTPUT"
+          {
+            echo ""
+            echo "### 已创建标签"
+            echo ""
+            echo "- \`v${NEW}\`（本次运行内直接构建并发布）"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # ───────────────────────────────────────────────
   # 2. Windows 桌面端：打包 exe（NSIS + MSI）
   # ───────────────────────────────────────────────
@@ -102,6 +206,9 @@ jobs:
             args: ''
     steps:
       - uses: actions/checkout@v5
+        with:
+          # 手动 bump 时按新 tag 构建；tag push / 普通手动构建走触发引用
+          ref: ${{ needs.verify.outputs.tag || github.ref }}
 
       - uses: pnpm/action-setup@v5
 
@@ -226,6 +333,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.verify.outputs.tag || github.ref }}
 
       - uses: actions/setup-java@v6
         with:
@@ -333,82 +442,20 @@ jobs:
           if-no-files-found: error
 
   # ───────────────────────────────────────────────
-  # 4. 自动打 tag（手动触发 + bump 时）
-  # ───────────────────────────────────────────────
-  auto-tag:
-    name: Auto bump & tag
-    needs: [build-windows, build-android]
-    if: github.event_name == 'workflow_dispatch' && inputs.bump != 'none'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - uses: pnpm/action-setup@v5
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: 递增版本并同步配置文件
-        id: bump
-        run: |
-          set -euo pipefail
-          # 根 package.json 是版本唯一来源
-          npm version ${{ inputs.bump }} --no-git-tag-version
-          NEW=$(node -p "require('./package.json').version")
-          echo "new_version=${NEW}" >> $GITHUB_OUTPUT
-
-          NEW="$NEW" node -e "
-            const fs = require('fs');
-            const ver = process.env.NEW;
-            const files = [
-              'apps/desktop/package.json',
-              'apps/desktop/src-tauri/tauri.conf.json',
-              'apps/desktop/src-tauri/Cargo.toml',
-            ];
-            for (const f of files) {
-              if (!fs.existsSync(f)) continue;
-              let s = fs.readFileSync(f, 'utf8');
-              if (f.endsWith('.toml')) {
-                s = s.replace(/^version = \"[^\"]+\"/m, 'version = \"' + ver + '\"');
-              } else {
-                s = s.replace(/\"version\":\s*\"[^\"]+\"/, '\"version\": \"' + ver + '\"');
-              }
-              fs.writeFileSync(f, s);
-              console.log('updated', f, '->', ver);
-            }
-          "
-
-      - name: 提交并打 tag
-        run: |
-          set -euo pipefail
-          NEW="${{ steps.bump.outputs.new_version }}"
-          if [ -z "$NEW" ]; then
-            echo "版本号解析失败" >&2
-            exit 1
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A
-          # 无改动时也可能需要打 tag，因此提交失败不视为错误
-          git commit -m "chore(release): v${NEW}" || echo "nothing to commit"
-          git tag "v${NEW}"
-          git push origin HEAD --tags
-
-  # ───────────────────────────────────────────────
-  # 5. 创建 GitHub Release 并挂上安装包
+  # 4. 创建 GitHub Release 并挂上安装包
   # ───────────────────────────────────────────────
   release:
     name: Publish release
-    # 只由 tag 触发（含手动 bump 后推送的新 tag），避免重复发版
-    needs: [build-windows, build-android]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # tag push，或手动 bump（本次运行内构建完成后直接发布）
+    needs: [verify, build-windows, build-android]
+    if: |
+      (github.event_name == 'push' && github.ref_type == 'tag') ||
+      (github.event_name == 'workflow_dispatch' && inputs.bump != 'none')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.verify.outputs.tag || github.ref }}
 
       - uses: actions/download-artifact@v8
         with:
@@ -438,10 +485,19 @@ jobs:
 
       - name: 解析版本与说明
         id: meta
+        env:
+          # 手动 bump 时用本次生成的 tag；tag push 时用触发标签
+          TAG: ${{ needs.verify.outputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${TAG#v}"
           echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "tag=${TAG}" >> $GITHUB_OUTPUT
+          if [[ "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
+            echo "prerelease=true" >> $GITHUB_OUTPUT
+          else
+            echo "prerelease=false" >> $GITHUB_OUTPUT
+          fi
           {
             echo "## DeskEnglish v${VERSION}"
             echo ""
@@ -470,9 +526,11 @@ jobs:
       # 因此 platforms.windows-x86_64.url 指向 setup.exe，signature 取其 .sig 内容。
       # NSIS 的 installMode 已在 tauri.conf.json 设为 passive，静默安装。
       - name: 生成 latest.json
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          export VERSION="${{ steps.meta.outputs.version }}"
           export PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
           # 优先 NSIS setup.exe（体积小、支持 passive 安装）
@@ -497,7 +555,7 @@ jobs:
 
           export PKG_NAME="$(basename "$TARGET_PKG")"
           export SIGNATURE="$(cat "$TARGET_PKG.sig")"
-          export DL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${PKG_NAME}"
+          export DL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${PKG_NAME}"
           export NOTES="$(node -e "process.stdout.write(JSON.stringify(require('fs').readFileSync('notes.md','utf8')))")"
 
           echo "更新包: $PKG_NAME"
@@ -525,14 +583,14 @@ jobs:
       - name: 创建/更新 Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ needs.verify.outputs.tag || github.ref_name }}
           name: DeskEnglish v${{ steps.meta.outputs.version }}
           body_path: notes.md
           files: |
             release/*
             latest.json
           draft: false
-          prerelease: ${{ contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
