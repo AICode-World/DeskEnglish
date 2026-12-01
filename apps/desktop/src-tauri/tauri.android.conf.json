@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "DeskEnglish",
+        "width": 400,
+        "height": 800,
+        "visible": true,
+        "decorations": true,
+        "resizable": true,
+        "center": true,
+        "focus": true
+      }
+    ]
+  },
+  "bundle": {
+    "android": {
+      "minSdkVersion": 24
+    }
+  }
+}

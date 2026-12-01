@@ -116,7 +116,18 @@ async function doInstallUpdate(): Promise<void> {
  * 两个窗口加载同一个前端，必须按 label 分流，否则设置窗口也会被命中检测循环穿透而点不动。
  */
 const appWindow = getCurrentWindow();
-const isSettingsWindow = appWindow.label === 'main';
+
+/**
+ * 是否移动端（Android / iOS）。
+ * 移动端没有桌面浮窗概念：
+ *   - 只有一个窗口，不存在 pet/main 之分
+ *   - 点击穿透、托盘、全局快捷键都不可用
+ * 因此直接渲染设置页（学习计划 + 词库选择 + 搜词），而不是浮窗卡片。
+ */
+const isMobile = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+
+/** 移动端一律当作「设置窗口」路径处理：不穿透、不拖拽、单窗口 */
+const isSettingsWindow = isMobile || appWindow.label === 'main';
 
 /** ============ UI 状态 ============ */
 const showDefinition = ref(false);
