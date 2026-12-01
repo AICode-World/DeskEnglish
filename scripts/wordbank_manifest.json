@@ -1,25 +1,43 @@
 {
-  "$comment": "词库清单：CI 与本地构建都以此为准。新增词库需同步 db_seed.rs 的 SEED_DBS。",
-  "schema_version": 1,
-  "generated_by": "scripts/build_wordbanks.py",
+  "$comment": "词库清单：CI 与本地构建都以此为准。新增词库需同步 apps/desktop/src-tauri/src/db_seed.rs 的 SEED_DBS。",
+  "schema_version": 2,
+  "content_version": 2,
+  "$content_version_note": "词库内容版本。改动任何词库数据后必须 +1，并同步 db_seed.rs 的 SEED_VERSION，否则老用户收不到更新。",
+  "sources": {
+    "ecdict": {
+      "name": "ECDICT",
+      "url": "https://github.com/skywind3000/ECDICT",
+      "license": "MIT",
+      "note": "77 万词条英汉词典，自带考试大纲标签 zk/gk/cet4/cet6/ky/toefl/ielts/gre"
+    },
+    "medical_dictionary": {
+      "name": "汉英医疗卫生词典 / 诊断学大辞典",
+      "url": "https://github.com/HikaruSama233/Chinese-English-dictionary-of-medical-and-health",
+      "license": "未明确声明（源自 CNKI 抓取），分发前需自行确认",
+      "note": "用于专业词典检索，不作为背单词词库"
+    }
+  },
   "books": [
-    { "tag": "primary", "file": "primary.db", "name": "小学英语大纲", "category": "基础教育", "level": 1 },
-    { "tag": "middle_core", "file": "middle_core.db", "name": "初中核心800词", "category": "基础教育", "level": 2 },
-    { "tag": "middle_full", "file": "middle_full.db", "name": "中考英语词汇", "category": "基础教育", "level": 3 },
-    { "tag": "high", "file": "high.db", "name": "高中英语词汇", "category": "基础教育", "level": 4 },
-    { "tag": "cet4_high", "file": "cet4_high.db", "name": "四级高频700词", "category": "大学考试", "level": 5 },
-    { "tag": "cet4_mid", "file": "cet4_mid.db", "name": "四级高频1000词", "category": "大学考试", "level": 6 },
-    { "tag": "cet4_full", "file": "cet4_full.db", "name": "四级完整词汇", "category": "大学考试", "level": 7 },
-    { "tag": "cet6", "file": "cet6.db", "name": "六级词汇", "category": "大学考试", "level": 8 },
-    { "tag": "postgraduate", "file": "postgraduate.db", "name": "考研词汇", "category": "研究生考试", "level": 9 },
-    { "tag": "toefl", "file": "toefl.db", "name": "托福词汇", "category": "出国考试", "level": 10 },
-    { "tag": "ielts", "file": "ielts.db", "name": "雅思词汇", "category": "出国考试", "level": 11 },
-    { "tag": "gre_abridged", "file": "gre_abridged.db", "name": "GRE精简词汇", "category": "出国考试", "level": 12 },
-    { "tag": "gre_full", "file": "gre_full.db", "name": "GRE完整词汇", "category": "出国考试", "level": 13 },
-    { "tag": "business", "file": "business.db", "name": "商务英语", "category": "专业词库", "level": 14 },
-    { "tag": "medical", "file": "medical.db", "name": "医学英语", "category": "专业词库", "level": 15 },
-    { "tag": "legal", "file": "legal.db", "name": "法律英语", "category": "专业词库", "level": 16 },
-    { "tag": "computer", "file": "computer.db", "name": "计算机英语", "category": "专业词库", "level": 17 },
-    { "tag": "finance", "file": "finance.db", "name": "金融英语", "category": "专业词库", "level": 18 }
+    { "tag": "primary", "file": "primary.db", "name": "小学英语大纲", "category": "基础教育", "source": "ECDICT 高频短词" },
+    { "tag": "middle_core", "file": "middle_core.db", "name": "初中核心800词", "category": "基础教育", "source": "middle_full 派生" },
+    { "tag": "middle_full", "file": "middle_full.db", "name": "中考英语词汇", "category": "基础教育", "source": "ECDICT tag=zk" },
+    { "tag": "high", "file": "high.db", "name": "高中英语词汇", "category": "基础教育", "source": "ECDICT tag=gk" },
+    { "tag": "cet4_high", "file": "cet4_high.db", "name": "四级高频700词", "category": "大学考试", "source": "cet4_full 派生" },
+    { "tag": "cet4_mid", "file": "cet4_mid.db", "name": "四级高频1000词", "category": "大学考试", "source": "cet4_full 派生" },
+    { "tag": "cet4_full", "file": "cet4_full.db", "name": "四级完整词汇", "category": "大学考试", "source": "ECDICT tag=cet4" },
+    { "tag": "cet6", "file": "cet6.db", "name": "六级词汇", "category": "大学考试", "source": "ECDICT tag=cet6" },
+    { "tag": "postgraduate", "file": "postgraduate.db", "name": "考研词汇", "category": "研究生考试", "source": "ECDICT tag=ky" },
+    { "tag": "toefl", "file": "toefl.db", "name": "托福词汇", "category": "出国考试", "source": "ECDICT tag=toefl" },
+    { "tag": "ielts", "file": "ielts.db", "name": "雅思词汇", "category": "出国考试", "source": "ECDICT tag=ielts" },
+    { "tag": "gre_abridged", "file": "gre_abridged.db", "name": "GRE精简词汇", "category": "出国考试", "source": "gre_full 派生" },
+    { "tag": "gre_full", "file": "gre_full.db", "name": "GRE完整词汇", "category": "出国考试", "source": "ECDICT tag=gre" }
+  ],
+  "dictionaries": [
+    {
+      "file": "dictionary.db",
+      "name": "专业词典",
+      "note": "医学/临床/中医/公共卫生等领域的术语检索库，供全局搜索使用，不参与复习调度",
+      "source": "汉英医疗卫生词典 + 诊断学大辞典"
+    }
   ]
 }

@@ -26,3 +26,6 @@ __pycache__/
 # 本地工具目录
 .workbuddy/
 .openidea/
+
+# 词库数据源缓存（CI 用 actions/cache，不入库）
+.cache/

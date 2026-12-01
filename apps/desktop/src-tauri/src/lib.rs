@@ -19,6 +19,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_sql::Builder::default().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        // 自动更新与会话重启：升级后重启进程用
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             // 桌面端：初始化悬浮窗（配置见 tauri.conf.json）
             // 移动端没有 pet 窗口（Android 用系统悬浮窗），必须跳过，

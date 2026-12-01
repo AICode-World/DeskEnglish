@@ -1,12 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "DeskEnglish 桌面浮窗与本地数据库所需权限",
+  "description": "DeskEnglish 桌面浮窗、本地数据库与自动更新所需权限",
   "windows": ["pet", "main"],
   "permissions": [
     "core:default",
     "sql:allow-load",
     "sql:allow-execute",
-    "sql:allow-select"
+    "sql:allow-select",
+    "updater:default",
+    "process:allow-restart"
   ]
 }

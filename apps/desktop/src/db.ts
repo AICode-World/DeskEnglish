@@ -166,6 +166,201 @@ export async function setCurrentBook(tag: string): Promise<void> {
   await setSetting('current_book', tag);
 }
 
+/** ============ 全局搜索（所有词库 + 专业词典）============ */
+
+export interface SearchResult {
+  /** 结果来源：word=背单词词库，dict=专业词典 */
+  kind: 'word' | 'dict';
+  /** 词条 / 术语 */
+  term: string;
+  phonetic: string | null;
+  /** 释义 */
+  definition: string;
+  /** 中文名（专业词典才有） */
+  zh: string | null;
+  /** 领域 / 词库标签 */
+  source: string;
+  /** 词库中文名或词典来源 */
+  sourceLabel: string;
+}
+
+/** 中文领域/词库标签 → 可读名称 */
+const LABEL_MAP: Record<string, string> = {
+  // 考试词库
+  primary: '小学英语',
+  middle_core: '初中核心800',
+  middle_full: '中考词汇',
+  high: '高中词汇',
+  cet4_high: '四级高频700',
+  cet4_mid: '四级高频1000',
+  cet4_full: '四级完整',
+  cet6: '六级词汇',
+  postgraduate: '考研词汇',
+  toefl: '托福词汇',
+  ielts: '雅思词汇',
+  gre_abridged: 'GRE精简',
+  gre_full: 'GRE完整',
+  business: '商务英语',
+  // 词典领域
+  medical: '医学',
+  clinical: '临床医学',
+  tcm: '中医学',
+  public_health: '公共卫生',
+  health_admin: '医疗机构',
+  legal: '法律',
+  finance: '金融',
+  computer: '计算机',
+};
+
+export function fieldLabel(key: string | null | undefined): string {
+  if (!key) return '其他';
+  return LABEL_MAP[key] ?? key;
+}
+
+/**
+ * 全局搜索：同时查背单词词库和专业词典。
+ * - 英文按前缀匹配（用户输入 esc 能出 escape, escort...）
+ * - 中文按包含匹配（用户输入「诊断」能出 诊断/诊断学/诊断标准）
+ * - 结果去重：同一 term + definition 只留一条
+ */
+export async function searchAll(
+  query: string,
+  limit = 40
+): Promise<SearchResult[]> {
+  const q = query.trim();
+  if (!q) return [];
+
+  const lower = q.toLowerCase();
+  const like = `%${q}%`;
+  const lowerLike = `${lower}%`;
+
+  // 1) 背单词词库：单词前缀匹配 + 释义包含
+  //    GROUP BY word：同一个词会出现在多个词库里（四级/六级/考研都收），
+  //    合并成一条并用 GROUP_CONCAT 收集所属词库，避免列表里同一词重复出现。
+  const wordRows = await getDb().select<
+    Array<{
+      word: string;
+      phonetic: string | null;
+      definition: string;
+      books: string | null;
+    }>
+  >(
+    `SELECT word,
+            MAX(phonetic)        AS phonetic,
+            MAX(definition)      AS definition,
+            GROUP_CONCAT(DISTINCT book_tag) AS books
+     FROM english_study_words
+     WHERE lower(word) LIKE $1 OR definition LIKE $2
+     GROUP BY lower(word)
+     ORDER BY CASE WHEN lower(word) = $3 THEN 0
+                   WHEN lower(word) LIKE $1 THEN 1
+                   ELSE 2 END,
+              length(word)
+     LIMIT $4`,
+    [lowerLike, like, lower, limit]
+  );
+
+  const results: SearchResult[] = wordRows.map((r) => ({
+    kind: 'word' as const,
+    term: r.word,
+    phonetic: r.phonetic,
+    definition: r.definition,
+    zh: null,
+    source: r.books ?? '',
+    sourceLabel: (r.books ?? '')
+      .split(',')
+      .filter(Boolean)
+      .map(fieldLabel)
+      .slice(0, 3)
+      .join(' / '),
+  }));
+
+  // 2) 专业词典（表可能不存在，旧版本用户升级时兜底）
+  try {
+    const dictRows = await getDb().select<
+      Array<{
+        term: string;
+        zh: string | null;
+        en: string | null;
+        field: string | null;
+        source: string | null;
+        definition: string;
+      }>
+    >(
+      `SELECT term, zh, en, field, source, definition
+       FROM dictionary
+       WHERE term_lower LIKE $1 OR zh LIKE $2
+       ORDER BY CASE WHEN term_lower = $3 THEN 0
+                     WHEN term_lower LIKE $1 THEN 1
+                     ELSE 2 END,
+                length(term)
+       LIMIT $4`,
+      [lowerLike, like, lower, limit]
+    );
+    for (const r of dictRows) {
+      results.push({
+        kind: 'dict',
+        term: r.term,
+        phonetic: null,
+        definition: r.definition || r.zh || '',
+        zh: r.zh,
+        source: r.field ?? '',
+        sourceLabel: `${fieldLabel(r.field)}${r.source ? ' · ' + r.source : ''}`,
+      });
+    }
+  } catch {
+    // dictionary 表不存在：忽略，只返回词库结果
+  }
+
+  // 3) 去重并截断
+  const seen = new Set<string>();
+  const out: SearchResult[] = [];
+  for (const r of results) {
+    const key = `${r.term.toLowerCase()}|${r.definition.slice(0, 40)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/** 词典条目总数（用于设置页展示） */
+export async function getDictionaryCount(): Promise<number> {
+  try {
+    const rows = await getDb().select<Array<{ cnt: number }>>(
+      `SELECT COUNT(*) as cnt FROM dictionary`
+    );
+    return rows[0]?.cnt || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** 词库内容版本（由 db_seed.rs 写入，升级时用于判断是否需要刷新） */
+export async function getSeedVersion(): Promise<number> {
+  try {
+    const rows = await getDb().select<Array<{ value: string }>>(
+      `SELECT value FROM seed_meta WHERE key = 'seed_version'`
+    );
+    return rows[0] ? parseInt(rows[0].value, 10) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** 全部词库总词数（设置页展示规模） */
+export async function getTotalWordCount(): Promise<number> {
+  try {
+    const rows = await getDb().select<Array<{ cnt: number }>>(
+      `SELECT COUNT(*) as cnt FROM english_study_words`
+    );
+    return rows[0]?.cnt || 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** ============ 复习事件 ============ */
 
 /** 写入一条复习事件（本地先落盘，等待同步） */

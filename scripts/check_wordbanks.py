@@ -1,5 +1,12 @@
-"""一致性校验：词库脚本产物 vs Rust include_bytes vs tauri 打包声明
-只读检查，输出问题清单与退出码（0=通过）
+"""词库体系一致性校验
+
+校验四者是否对齐：
+  1. scripts/wordbank_manifest.json   —— 声明的词库清单（唯一事实来源）
+  2. apps/desktop/src-tauri/resources/ —— 实际生成的 .db 文件
+  3. apps/desktop/src-tauri/src/db_seed.rs —— include_bytes! 编译期引用
+  4. apps/desktop/src-tauri/tauri.conf.json —— 打包声明
+
+任一处不一致即失败（exit 1）。只读检查。
 """
 import json
 import os
@@ -11,65 +18,122 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.path.join(ROOT, "apps", "desktop", "src-tauri", "resources")
 RUST = os.path.join(ROOT, "apps", "desktop", "src-tauri", "src", "db_seed.rs")
 TAURI_CONF = os.path.join(ROOT, "apps", "desktop", "src-tauri", "tauri.conf.json")
-SCRIPT = os.path.join(ROOT, "scripts", "build_wordbanks.py")
+MANIFEST = os.path.join(ROOT, "scripts", "wordbank_manifest.json")
+
+# 背单词词库必须具备的列（前端 WordRow 依赖 phonetic）
+WORD_REQUIRED = ["id", "word", "phonetic", "definition", "book_tag"]
+# 词典库必须具备的列
+DICT_REQUIRED = ["term", "term_lower", "zh", "field", "definition"]
 
 problems = []
 notes = []
 
 
-def check_include_files():
+def load_manifest():
+    data = json.load(open(MANIFEST, encoding="utf-8"))
+    books = data.get("books", [])
+    dicts = data.get("dictionaries", [])
+    content_version = data.get("content_version")
+    notes.append("清单声明 {} 个词库 + {} 个词典库".format(len(books), len(dicts)))
+    return books, dicts, content_version
+
+
+def check_content_version(manifest_version):
+    """词库内容版本必须与 db_seed.rs 的 SEED_VERSION 一致
+
+    这两处不同步的后果：
+      - 只改 db_seed.rs 不改清单：清单失去参考意义
+      - 只改清单不改 db_seed.rs：用户永远收不到词库更新（静默失败，最难发现）
+    """
+    if manifest_version is None:
+        problems.append("wordbank_manifest.json 缺少 content_version")
+        return
+
+    src = open(RUST, encoding="utf-8").read()
+    m = re.search(r"const\s+SEED_VERSION\s*:\s*i64\s*=\s*(\d+)\s*;", src)
+    if not m:
+        problems.append("db_seed.rs 中找不到 SEED_VERSION 常量")
+        return
+
+    rust_version = int(m.group(1))
+    if rust_version != manifest_version:
+        problems.append(
+            "词库内容版本不一致：manifest.content_version={} 但 db_seed.rs SEED_VERSION={}。"
+            "两者必须相同，否则老用户收不到词库更新。".format(
+                manifest_version, rust_version
+            )
+        )
+    else:
+        notes.append("词库内容版本一致: v{}".format(rust_version))
+
+
+def check_rust_includes(expected_files):
     if not os.path.exists(RUST):
         problems.append("缺少 db_seed.rs")
-        return []
+        return
     src = open(RUST, encoding="utf-8").read()
-    files = re.findall(r'include_bytes!\("\.\./resources/([^"]+)"\)', src)
-    if not files:
+
+    # SEED_DBS 与 SEED_DICTIONARIES 都要检查
+    includes = re.findall(r'include_bytes!\("\.\./resources/([^"]+)"\)', src)
+    if not includes:
         problems.append("db_seed.rs 中没有 include_bytes! 引用")
-    for f in files:
+        return
+
+    for f in includes:
         if not os.path.exists(os.path.join(RES, f)):
-            problems.append("include_bytes 引用的文件不存在: {}".format(f))
-    return files
+            problems.append("include_bytes! 引用的文件不存在: {}".format(f))
+
+    inc_set = set(includes)
+    exp_set = set(expected_files)
+
+    missing_in_rust = sorted(exp_set - inc_set)
+    extra_in_rust = sorted(inc_set - exp_set)
+
+    if missing_in_rust:
+        problems.append(
+            "清单里有、但 db_seed.rs 未引用的文件（不会打进安装包）: {}".format(
+                missing_in_rust
+            )
+        )
+    if extra_in_rust:
+        problems.append(
+            "db_seed.rs 引用了、但清单未声明的文件: {}".format(extra_in_rust)
+        )
+
+    notes.append("db_seed.rs 引用 {} 个 .db".format(len(includes)))
 
 
 def check_bundle_resources():
     cfg = json.load(open(TAURI_CONF, encoding="utf-8"))
     res = cfg.get("bundle", {}).get("resources") or []
     notes.append("bundle.resources = {}".format(res))
-    flat = []
+
+    if "resources/*.db" in res:
+        return
+    # 非 glob 时逐个校验
     for item in res:
-        if isinstance(item, str):
-            flat.append(item)
-    for item in flat:
-        if not item.endswith(".db"):
+        if not isinstance(item, str) or not item.endswith(".db"):
             continue
-        # glob 声明（如 resources/*.db）交给后续一致性检查，这里不当作具体文件
         if "*" in item:
             continue
-        if not os.path.exists(
-            os.path.join(ROOT, "apps", "desktop", "src-tauri", item)
-        ):
+        if not os.path.exists(os.path.join(ROOT, "apps", "desktop", "src-tauri", item)):
             problems.append("打包声明指向不存在的文件: {}".format(item))
-    if flat == ["resources/words.db"]:
-        problems.append(
-            "bundle.resources 只声明了 words.db，其余词库未声明"
-            "（目前靠 include_bytes 编进二进制，资源文件缺失时不致命，但建议补齐）"
-        )
-    elif "resources/*.db" not in flat:
-        problems.append(
-            "bundle.resources 未覆盖全部词库文件，建议声明为 resources/*.db"
-        )
-    return flat
+    if not any(isinstance(r, str) and "*.db" in r for r in res):
+        problems.append("bundle.resources 未用 resources/*.db 覆盖全部词库")
 
 
-def check_db_contents():
-    script_src = open(SCRIPT, encoding="utf-8").read()
-    declared = set(re.findall(r'^    "([a-z0-9_]+)": \{', script_src, re.M))
-    present = set()
-    for name in os.listdir(RES):
-        if not name.endswith(".db"):
+def check_wordbooks(books):
+    """校验每个背单词词库：结构、词数、book_tag 一致性、内部无重复"""
+    total = 0
+    for b in books:
+        tag = b["tag"]
+        fname = b["file"]
+        path = os.path.join(RES, fname)
+
+        if not os.path.exists(path):
+            problems.append("{} 缺失（词库 {}）".format(fname, tag))
             continue
-        tag = name[:-3]
-        path = os.path.join(RES, name)
+
         conn = sqlite3.connect(path)
         try:
             tables = [
@@ -77,64 +141,126 @@ def check_db_contents():
                 for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
             ]
             if "english_study_words" not in tables:
-                problems.append("{} 缺少 english_study_words 表".format(name))
+                problems.append("{} 缺少 english_study_words 表".format(fname))
                 continue
+
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(english_study_words)")}
+            miss_cols = [c for c in WORD_REQUIRED if c not in cols]
+            if miss_cols:
+                problems.append("{} 缺少列: {}".format(fname, miss_cols))
+
             rows = conn.execute("SELECT COUNT(*) FROM english_study_words").fetchone()[0]
+            total += rows
             if rows == 0:
-                problems.append("{} 有表但 0 行".format(name))
+                problems.append("{} 是空表".format(fname))
+
             tags = {
                 r[0]
                 for r in conn.execute("SELECT DISTINCT book_tag FROM english_study_words")
             }
-            if tag == "words":
-                notes.append("words.db 为旧示例库，tags={}".format(sorted(tags)))
-            elif tags != {tag}:
+            if tags != {tag}:
                 problems.append(
-                    "{} 的 book_tag 与文件名不一致: {}".format(name, sorted(tags))
+                    "{} 的 book_tag 与文件名不一致: 期望 {{{}}}, 实际 {}".format(
+                        fname, tag, sorted(tags)
+                    )
                 )
-            else:
-                present.add(tag)
+
+            # 词库内部重复（同一本书里同一个词出现两次）
+            dup = conn.execute(
+                "SELECT COUNT(*) FROM (SELECT lower(word) w FROM english_study_words "
+                "GROUP BY lower(word) HAVING COUNT(*) > 1)"
+            ).fetchone()[0]
+            if dup:
+                problems.append("{} 内部有 {} 个重复单词".format(fname, dup))
+
+            # 音标缺失率过高说明数据源有问题
+            noph = conn.execute(
+                "SELECT COUNT(*) FROM english_study_words "
+                "WHERE phonetic IS NULL OR TRIM(phonetic) = ''"
+            ).fetchone()[0]
+
+            notes.append(
+                "  {:<16s} {:>6d} 词  无音标 {}".format(tag, rows, noph)
+            )
+        finally:
+            conn.close()
+    notes.append("词库总词数: {}".format(total))
+
+
+def check_dictionaries(dicts):
+    for d in dicts:
+        fname = d["file"]
+        path = os.path.join(RES, fname)
+        if not os.path.exists(path):
+            problems.append("{} 缺失（词典库）".format(fname))
+            continue
+
+        conn = sqlite3.connect(path)
+        try:
+            tables = [
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            ]
+            if "dictionary" not in tables:
+                problems.append("{} 缺少 dictionary 表".format(fname))
+                continue
+
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(dictionary)")}
+            miss_cols = [c for c in DICT_REQUIRED if c not in cols]
+            if miss_cols:
+                problems.append("{} 缺少列: {}".format(fname, miss_cols))
+
+            n = conn.execute("SELECT COUNT(*) FROM dictionary").fetchone()[0]
+            if n == 0:
+                problems.append("{} 是空表".format(fname))
+
+            fields = conn.execute(
+                "SELECT field, COUNT(*) FROM dictionary GROUP BY field "
+                "ORDER BY COUNT(*) DESC"
+            ).fetchall()
+            notes.append("  {:<16s} {:>6d} 条  领域: {}".format(
+                fname, n, ", ".join("{}={}".format(f, c) for f, c in fields)
+            ))
         finally:
             conn.close()
 
-    missing = sorted(declared - present)
-    if missing:
+
+def check_no_stale_files(books, dicts):
+    """resources 下不应有清单外的 .db（多半是旧版本残留）"""
+    expected = {b["file"] for b in books} | {d["file"] for d in dicts}
+    actual = {n for n in os.listdir(RES) if n.endswith(".db")}
+    stale = sorted(actual - expected)
+    if stale:
         problems.append(
-            "脚本声明了 {} 个词库，但只生成了 {} 个；缺少: {}".format(
-                len(declared), len(present), missing
-            )
+            "resources/ 下有清单外的 .db 文件（旧版本残留或未声明）: {}".format(stale)
         )
-    notes.append("已生成词库标签: {}".format(sorted(present)))
-    return present
 
 
 def main() -> int:
-    files = check_include_files()
-    check_bundle_resources()
-    check_db_contents()
-    # 交叉：include 的每个 db 是否都在 scripts 里声明
-    script_src = open(SCRIPT, encoding="utf-8").read()
-    declared = set(re.findall(r'^    "([a-z0-9_]+)": \{', script_src, re.M))
-    for f in files:
-        tag = f[:-3]
-        if tag == "words":
-            continue
-        if tag not in declared:
-            problems.append(
-                "db_seed.rs 引用了 {}，但 build_wordbanks.py 未声明该词库".format(f)
-            )
+    books, dicts, content_version = load_manifest()
+    expected_files = [b["file"] for b in books] + [d["file"] for d in dicts]
 
-    print("=" * 70)
+    check_content_version(content_version)
+    check_rust_includes(expected_files)
+    check_bundle_resources()
+    print("=" * 72)
+    check_wordbooks(books)
+    check_dictionaries(dicts)
+    check_no_stale_files(books, dicts)
+
+    print("=" * 72)
     for n in notes:
         print("[note] " + n)
-    print("-" * 70)
+    print("-" * 72)
+
     if problems:
         for p in problems:
             print("[FAIL] " + p)
-        print("=" * 70)
+        print("=" * 72)
         return 1
+
     print("all checks passed")
-    print("=" * 70)
+    print("=" * 72)
     return 0
 
 

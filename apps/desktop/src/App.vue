@@ -30,6 +30,14 @@ import {
   nextEventId,
   startAutoSync,
 } from './sync-engine';
+import SearchPanel from './SearchPanel.vue';
+import {
+  currentVersion,
+  checkForUpdate,
+  downloadAndInstall,
+  type UpdateStatus,
+} from './updater';
+import { getDictionaryCount, getSeedVersion, getTotalWordCount } from './db';
 
 /** ============ 学习数据 ============ */
 const words = ref<WordRow[]>([]);
@@ -43,6 +51,65 @@ const cardRef = ref<HTMLElement | null>(null);
 
 /** 每日目标选项 */
 const dailyGoals = [5, 10, 20, 30, 50];
+
+/** 全局搜索面板显隐（浮窗与设置窗口共用） */
+const showSearch = ref(false);
+
+function openSearch(): void {
+  showSearch.value = true;
+  // 浮窗默认点击穿透，搜索时必须临时关闭穿透，否则输入框点不到
+  if (!isSettingsWindow) void invoke('set_clickthrough', { on: false }).catch(() => {});
+}
+
+function closeSearch(): void {
+  showSearch.value = false;
+  if (!isSettingsWindow) void reportHitRegions();
+}
+
+/** ============ 版本与更新 ============ */
+const appVersion = ref('');
+const seedVersion = ref(0);
+const totalWords = ref(0);
+const dictCount = ref(0);
+const updateStatus = ref<UpdateStatus>({ kind: 'idle' });
+
+/** 把更新状态转成一句人话 */
+const updateMessage = computed(() => {
+  const s = updateStatus.value;
+  switch (s.kind) {
+    case 'uptodate':
+      return `已是最新版本（${s.version}）`;
+    case 'available':
+      return `发现新版本 ${s.version}${s.notes ? '：' + s.notes.slice(0, 120) : ''}`;
+    case 'ready':
+      return `更新 ${s.version} 已安装，正在重启…`;
+    case 'error':
+      return s.message;
+    case 'unavailable':
+      return s.message;
+    default:
+      return '';
+  }
+});
+
+const updateMessageType = computed(() => {
+  const k = updateStatus.value.kind;
+  if (k === 'error') return 'error';
+  if (k === 'uptodate' || k === 'ready') return 'ok';
+  return 'info';
+});
+
+async function doCheckUpdate(): Promise<void> {
+  await checkForUpdate((s) => {
+    updateStatus.value = s;
+  });
+}
+
+async function doInstallUpdate(): Promise<void> {
+  await downloadAndInstall((s) => {
+    updateStatus.value = s;
+  });
+}
 
 /**
  * 窗口角色：pet=置顶浮窗（可穿透/可拖拽），main=设置窗口（普通窗口，禁止穿透）。
@@ -111,6 +178,12 @@ onMounted(async () => {
     const goal = await getDailyGoal();
     batchSize.value = goal;
 
+    // 版本与内容规模（设置页展示）
+    appVersion.value = await currentVersion();
+    seedVersion.value = await getSeedVersion();
+    totalWords.value = await getTotalWordCount();
+    dictCount.value = await getDictionaryCount();
+
     // 恢复上次登录态：token 有效则保持登录，失效则回到离线模式
     const restoredUserId = await restoreTokens();
     if (restoredUserId) {
@@ -138,7 +211,14 @@ onMounted(async () => {
     );
 
     // 设置窗口是普通窗口：不启动穿透、不抢焦点、不做自动同步
-    if (isSettingsWindow) return;
+    if (isSettingsWindow) {
+      // 后台静默检查更新：只在设置窗口做，且不打扰用户学习。
+      // 失败静默忽略（未配置 pubkey、离线等都属于正常情况）。
+      void checkForUpdate((s) => {
+        updateStatus.value = s;
+      }).catch(() => {});
+      return;
+    }
 
     // 关键：浮窗配置 visible:false，必须主动显示，否则用户看不到窗口
     await invoke('show_pet_window');
@@ -354,6 +434,13 @@ async function doSync(): Promise<void> {
 
 /** ============ 键盘快捷键 ============ */
 function onKeydown(e: KeyboardEvent): void {
+  // Ctrl+F / Ctrl+K：全局搜词（所有词库 + 专业词典）
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'k')) {
+    e.preventDefault();
+    openSearch();
+    return;
+  }
+
   const tag = (e.target as HTMLElement)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
   if (!current.value) return;
@@ -492,9 +579,20 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
   <!-- ===== 设置窗口：普通窗口，有系统边框，可正常点击/移动/关闭 ===== -->
   <div v-if="isSettingsWindow" class="settings-page">
     <header class="settings-header">
-      <h2>账号与设置</h2>
-      <span class="settings-sub">DeskEnglish · 桌面背单词</span>
+      <div class="header-row">
+        <div>
+          <h2>账号与设置</h2>
+          <span class="settings-sub">DeskEnglish · 桌面背单词</span>
+        </div>
+        <button class="search-entry" @click="openSearch" title="全库搜词 (Ctrl+F)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          搜词
+        </button>
+      </div>
     </header>
+
+    <!-- 全局搜索面板（设置窗口与浮窗共用） -->
+    <SearchPanel v-if="showSearch" @close="closeSearch" />
 
     <section class="settings-section">
       <h3>学习进度</h3>
@@ -581,6 +679,48 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
     </section>
 
     <section class="settings-section">
+      <h3>版本与更新</h3>
+      <p class="settings-line">
+        当前版本 <b>{{ appVersion || '—' }}</b>
+        <span class="muted"> · 词库 v{{ seedVersion }}</span>
+      </p>
+      <p class="settings-line muted">
+        {{ totalWords.toLocaleString() }} 词 · 词典 {{ dictCount.toLocaleString() }} 条
+      </p>
+
+      <div class="update-row">
+        <button
+          class="ghost-btn"
+          :disabled="updateStatus.kind === 'checking' || updateStatus.kind === 'downloading'"
+          @click="doCheckUpdate"
+        >
+          {{
+            updateStatus.kind === 'checking'
+              ? '检查中…'
+              : updateStatus.kind === 'downloading'
+                ? `下载中 ${updateStatus.progress}%`
+                : '检查更新'
+          }}
+        </button>
+        <button
+          v-if="updateStatus.kind === 'available' || updateStatus.kind === 'ready'"
+          class="primary-btn update-install"
+          @click="doInstallUpdate"
+        >
+          {{ updateStatus.kind === 'ready' ? '正在重启…' : `更新到 ${updateStatus.version}` }}
+        </button>
+      </div>
+
+      <div v-if="updateMessage" class="update-msg" :class="updateMessageType">
+        {{ updateMessage }}
+      </div>
+
+      <div class="tray-hint">
+        更新会原地替换程序文件，学习记录不受影响，无需卸载重装
+      </div>
+    </section>
+
+    <section class="settings-section">
       <h3>窗口</h3>
       <div class="window-actions">
         <button class="ghost-btn" @click="hideWindow">关闭设置窗口</button>
@@ -638,9 +778,12 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
           <button class="icon-btn" :class="{ 'is-active': aiText && !aiLoading }" @click="askAi" :disabled="aiLoading" title="AI 释义">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 1.9 5.8L20 10.7l-5.1 3.7L16.8 20 12 16.9 7.2 20l1.9-5.6L4 10.7l6.1-1.9L12 3z"/></svg>
           </button>
+          <button class="icon-btn" :class="{ 'is-active': showSearch }" @click="openSearch" title="搜词 (Ctrl+F)">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          </button>
           <span class="spacer" />
           <span class="shortcut-hint" v-if="showDefinition">按 1 2 3 4 评分</span>
-          <span class="shortcut-hint" v-else>Ctrl+Shift+D 隐藏</span>
+          <span class="shortcut-hint" v-else>Ctrl+F 搜词</span>
         </div>
 
         <!-- 评分：主操作，色彩编码 -->
@@ -668,6 +811,9 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
         <span>{{ status }}</span>
       </div>
     </div>
+
+    <!-- 全局搜索面板：浮窗内叠加显示，覆盖整个透明窗口 -->
+    <SearchPanel v-if="showSearch" @close="closeSearch" />
   </div>
 </template>
 
@@ -690,6 +836,34 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
 .settings-header h2 {
   margin: 0 0 4px 0;
   color: #1f2937;
+}
+
+.header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.search-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border: 1px solid #d1d5db;
+  background: #fff;
+  border-radius: 8px;
+  font-size: 14px;
+  color: #374151;
+  cursor: pointer;
+  transition: all 0.15s;
+  flex-shrink: 0;
+}
+
+.search-entry:hover {
+  border-color: #4f46e5;
+  color: #4f46e5;
+  background: #eef2ff;
 }
 
 .settings-sub {
@@ -981,6 +1155,58 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
   font-size: 13px;
   color: #6b7280;
   font-style: italic;
+}
+
+/* 版本与更新 */
+.muted {
+  color: #9ca3af;
+  font-size: 13px;
+}
+
+.update-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.update-row .ghost-btn {
+  margin-top: 0;
+  width: auto;
+  padding: 9px 18px;
+}
+
+.update-install {
+  margin-top: 0;
+  width: auto;
+  padding: 9px 18px;
+  flex: 0 0 auto;
+}
+
+.update-msg {
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.update-msg.info {
+  background: #eff6ff;
+  border-left: 3px solid #3b82f6;
+  color: #1e40af;
+}
+
+.update-msg.ok {
+  background: #ecfdf5;
+  border-left: 3px solid #10b981;
+  color: #047857;
+}
+
+.update-msg.error {
+  background: #fef2f2;
+  border-left: 3px solid #dc2626;
+  color: #b91c1c;
 }
 
 /* ===== 浮窗样式（保持原有）===== */

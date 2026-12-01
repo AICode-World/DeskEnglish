@@ -17,7 +17,14 @@ use std::collections::BTreeSet;
 use tauri::{AppHandle, Manager};
 
 /// 内置词库编译进二进制，避免 dev/prod 下 resource_dir 路径不一致。
-/// 新增词库需同步：scripts/build_wordbanks.py 的 WORD_BANKS 声明 → 此处引用。
+/// 新增词库需同步：scripts/build_from_ecdict.py 的声明 → 此处引用 → wordbank_manifest.json。
+///
+/// 更新策略（重要）：
+///   词库存放在 appdata/words.db，与用户复习记录同库，**绝不能删重装**。
+///   这里通过 SEED_VERSION 判断是否需要刷新：
+///     - 版本号变化 → 重新导入所有词库（先删该词库的旧词，再插入新词），
+///       用户复习记录通过 word_id 关联，id 基于单词本身，因此不会错位；
+///     - 同时清理已不在清单中的旧词库（如历史版本遗留的 CET4/IELTS 标签）。
 static SEED_DBS: &[(&str, &[u8])] = &[
     ("primary.db", include_bytes!("../resources/primary.db")),
     ("middle_core.db", include_bytes!("../resources/middle_core.db")),
@@ -32,11 +39,19 @@ static SEED_DBS: &[(&str, &[u8])] = &[
     ("ielts.db", include_bytes!("../resources/ielts.db")),
     ("gre_abridged.db", include_bytes!("../resources/gre_abridged.db")),
     ("gre_full.db", include_bytes!("../resources/gre_full.db")),
-    ("business.db", include_bytes!("../resources/business.db")),
-    ("medical.db", include_bytes!("../resources/medical.db")),
-    ("legal.db", include_bytes!("../resources/legal.db")),
-    ("computer.db", include_bytes!("../resources/computer.db")),
-    ("finance.db", include_bytes!("../resources/finance.db")),
+];
+
+/// 词库内容版本。
+/// 只要词库数据有改动（增删词、修释义、换数据源）就必须 +1，
+/// 否则老用户不会收到更新（因为按 book_tag 判断会跳过）。
+/// 与 scripts/wordbank_manifest.json 的 content_version 保持一致。
+const SEED_VERSION: i64 = 2;
+
+/// 专业词典数据（搜词功能用，键为表名）
+/// 这类文件不是「背单词词库」，而是「中文名/英文名/释义」对照表，
+/// 合并进主库的 dictionary 表供全局搜索使用，不参与复习调度。
+static SEED_DICTIONARIES: &[(&str, &[u8])] = &[
+    ("dictionary", include_bytes!("../resources/dictionary.db")),
 ];
 
 /// 读取某个 ATTACH 库 english_study_words 实际存在的列，用于跨版本列差异对齐
@@ -206,7 +221,28 @@ pub async fn ensure_wordbook(app: &AppHandle) -> Result<(), String> {
         }
     }
 
-    // 已导入过的词库标签集合：用于增量补齐（发版新增词库时无需用户清库）
+    // ── 决定是否需要刷新词库 ──────────────────────────
+    // meta 表记录上次导入的词库内容版本。
+    //   - 首次安装：表为空 → 全量导入
+    //   - 版本变化：数据有更新 → 全量刷新（保留复习记录）
+    //   - 版本相同：只补缺失的词库（应对极少数导入失败的情况）
+    let _ = sqlx::query("CREATE TABLE IF NOT EXISTS seed_meta (key TEXT PRIMARY KEY, value TEXT)")
+        .execute(&pool)
+        .await;
+
+    let stored_version: i64 = sqlx::query_scalar::<_, String>(
+        "SELECT value FROM seed_meta WHERE key = 'seed_version'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .ok()
+    .flatten()
+    .and_then(|v| v.parse::<i64>().ok())
+    .unwrap_or(0);
+
+    let need_full_refresh = stored_version != SEED_VERSION;
+
+    // 已导入过的词库标签集合
     let existing_books: BTreeSet<String> = {
         let rows: Vec<(String,)> = sqlx::query_as(
             "SELECT DISTINCT book_tag FROM english_study_words WHERE book_tag IS NOT NULL",
@@ -217,13 +253,61 @@ pub async fn ensure_wordbook(app: &AppHandle) -> Result<(), String> {
         rows.into_iter().map(|r| r.0).collect()
     };
 
+    // 清理旧版本遗留的词库：
+    // 历史版本用过 CET4/CET6/IELTS（大写、来自早期 words.db）以及
+    // business/medical/legal/computer/finance（已改为专业词典，不再作为词库）。
+    // 这些标签若不清掉，会一直显示在词库列表里且无法学习。
+    let expected_books: BTreeSet<String> = SEED_DBS
+        .iter()
+        .map(|(f, _)| f.trim_end_matches(".db").to_string())
+        .collect();
+
+    let stale_books: Vec<String> = existing_books
+        .iter()
+        .filter(|b| !expected_books.contains(*b))
+        .cloned()
+        .collect();
+
+    if !stale_books.is_empty() {
+        for book in &stale_books {
+            // 先删该词库的复习状态，避免留下孤立记录
+            let _ = sqlx::query(
+                "DELETE FROM english_study_user_word_state
+                 WHERE word_id IN (SELECT id FROM english_study_words WHERE book_tag = ?)",
+            )
+            .bind(book)
+            .execute(&pool)
+            .await;
+            let _ = sqlx::query("DELETE FROM english_study_review_events WHERE word_id IN
+                 (SELECT id FROM english_study_words WHERE book_tag = ?)")
+                .bind(book)
+                .execute(&pool)
+                .await;
+            let _ = sqlx::query("DELETE FROM english_study_words WHERE book_tag = ?")
+                .bind(book)
+                .execute(&pool)
+                .await;
+        }
+    }
+
     let mut imported_any = false;
 
     for (file_name, bytes) in SEED_DBS {
         let default_book = file_name.trim_end_matches(".db");
-        // 该词库标签已存在则跳过（发版新增词库时只补缺失的，不重复导入）
-        if existing_books.contains(default_book) {
+
+        // 版本一致且该词库已存在 → 跳过（无需重复导入）
+        if !need_full_refresh && existing_books.contains(default_book) {
             continue;
+        }
+
+        // 全量刷新时，先删除该词库旧词再重新导入。
+        // 用户的复习记录通过 word_id 关联；id 基于单词本身（如 cet4_full-abandon），
+        // 只要单词还在词库里，复习进度就能保留下来。
+        if need_full_refresh && existing_books.contains(default_book) {
+            let _ = sqlx::query("DELETE FROM english_study_words WHERE book_tag = ?")
+                .bind(default_book)
+                .execute(&pool)
+                .await;
         }
 
         let seed_path = config_dir.join(format!(".seed_{file_name}"));
@@ -272,6 +356,94 @@ pub async fn ensure_wordbook(app: &AppHandle) -> Result<(), String> {
         )
         .execute(&pool)
         .await;
+    }
+
+    // 记录本次导入的词库内容版本，下次启动据此判断是否需要刷新
+    let _ = sqlx::query(
+        "INSERT OR REPLACE INTO seed_meta (key, value) VALUES ('seed_version', ?)",
+    )
+    .bind(SEED_VERSION.to_string())
+    .execute(&pool)
+    .await;
+
+    // ── 专业词典：搜词功能 ─────────────────────────────
+    // 与背单词词库分开：dictionary 表只用于搜索，不进复习调度。
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS dictionary (
+           id          INTEGER PRIMARY KEY,
+           term        TEXT NOT NULL,
+           term_lower  TEXT NOT NULL,
+           zh          TEXT,
+           en          TEXT,
+           field       TEXT,
+           source      TEXT,
+           definition  TEXT
+         )",
+    )
+    .execute(&pool)
+    .await
+    .map_err(|e| format!("创建词典表失败: {e}"))?;
+    let _ = sqlx::query("CREATE INDEX IF NOT EXISTS idx_dict_term ON dictionary(term_lower)")
+        .execute(&pool)
+        .await;
+    let _ = sqlx::query("CREATE INDEX IF NOT EXISTS idx_dict_field ON dictionary(field)")
+        .execute(&pool)
+        .await;
+
+    // 词典与词库同步刷新：
+    //   - 首次安装（count=0）或词库版本变化时重新导入
+    //   - 词典不参与复习调度，直接清空重建最省事
+    let dict_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM dictionary")
+        .fetch_one(&pool)
+        .await
+        .unwrap_or(0);
+
+    if dict_count == 0 || need_full_refresh {
+        // 版本变化但数据没变时重建也只是多花一次写入，代价可接受
+        if dict_count > 0 {
+            let _ = sqlx::query("DELETE FROM dictionary").execute(&pool).await;
+        }
+        for (table, bytes) in SEED_DICTIONARIES {
+            let seed_path = config_dir.join(format!(".seed_{table}.db"));
+            if std::fs::write(&seed_path, bytes).is_err() {
+                continue;
+            }
+            let seed = seed_path.to_string_lossy().replace('\'', "''");
+            let schema = format!("seed_{table}");
+
+            if sqlx::query(&format!("ATTACH DATABASE '{seed}' AS {schema}"))
+                .execute(&pool)
+                .await
+                .is_err()
+            {
+                let _ = std::fs::remove_file(&seed_path);
+                continue;
+            }
+
+            // 源文件表结构固定，直接整表拷贝；列名以源库为准做兜底
+            let sql = format!(
+                "INSERT OR IGNORE INTO dictionary (term, term_lower, zh, en, field, source, definition)
+                 SELECT
+                   CAST(term AS TEXT),
+                   lower(CAST(COALESCE(NULLIF(term_lower, ''), term) AS TEXT)),
+                   COALESCE(zh, ''),
+                   COALESCE(en, ''),
+                   COALESCE(NULLIF(field, ''), '{table}'),
+                   COALESCE(source, ''),
+                   COALESCE(definition, '')
+                 FROM {schema}.dictionary
+                 WHERE term IS NOT NULL AND TRIM(CAST(term AS TEXT)) <> ''"
+            );
+            let _ = sqlx::query(&sql).execute(&pool).await;
+
+            if sqlx::query("COMMIT").execute(&pool).await.is_err() {
+                // 自动提交模式，无活动事务
+            }
+            let _ = sqlx::query(&format!("DETACH DATABASE {schema}"))
+                .execute(&pool)
+                .await;
+            let _ = std::fs::remove_file(&seed_path);
+        }
     }
 
     pool.close().await;
