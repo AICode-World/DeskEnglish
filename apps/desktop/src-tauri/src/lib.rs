@@ -1,0 +1,69 @@
+/**
+ * DeskEnglish Tauri 原生层
+ * 职责：透明浮窗、点击穿透与命中检测、托盘、快捷键、TTS 桥接、凭据存储
+ * 注意：这里只写系统级能力，业务逻辑全部在前端 TS
+ */
+mod commands;
+mod db_seed;
+mod overlay;
+mod tts;
+// 托盘与全局快捷键仅桌面端可用；移动端没有 tray-icon 概念，
+// 不加 cfg 会在 Android/iOS 构建时报 API 缺失。
+#[cfg(desktop)]
+mod tray;
+
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_sql::Builder::default().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .setup(|app| {
+            // 桌面端：初始化悬浮窗（配置见 tauri.conf.json）
+            // 移动端没有 pet 窗口（Android 用系统悬浮窗），必须跳过，
+            // 否则 get_webview_window 返回 None 会让 expect 直接 panic。
+            #[cfg(desktop)]
+            {
+                if let Some(pet) = app.get_webview_window("pet") {
+                    overlay::init_pet_window(&pet)?;
+                }
+            }
+
+            // 设置窗口：点系统关闭按钮时隐藏而非销毁，保证下次能再次 show
+            #[cfg(desktop)]
+            if let Some(main) = app.get_webview_window("main") {
+                let main_handle = main.clone();
+                main.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = main_handle.hide();
+                    }
+                });
+            }
+
+            // 桌面端：系统托盘 + 全局快捷键（移动端无此概念）
+            #[cfg(desktop)]
+            {
+                tray::build_tray(app)?;
+                tray::register_shortcuts(app)?;
+            }
+
+            // 前端就绪后显示窗口（visible:false 启动，不抢焦点）
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::ensure_wordbook,
+            commands::show_pet_window,
+            commands::hide_pet_window,
+            commands::quit_app,
+            commands::set_clickthrough,
+            commands::set_hit_regions,
+            commands::speak_text,
+            commands::save_tokens,
+            commands::load_tokens,
+            commands::clear_tokens,
+        ])
+        .run(tauri::generate_context!())
+        .expect("启动 DeskEnglish 失败");
+}

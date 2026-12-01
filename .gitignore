@@ -1,0 +1,28 @@
+﻿node_modules/
+dist/
+target/
+.env
+.env.local
+.env.*.local
+*.log
+.DS_Store
+
+# Tauri 构建产物
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+
+# 内置词库：由 scripts/build_wordbanks.py 生成，不入库
+# 原因：二进制 SQLite 会污染 PR diff，且 CI 在编译前会重新生成。
+# 本地克隆后必须先跑 build_wordbanks.py，否则 include_bytes! 编译失败。
+apps/desktop/src-tauri/resources/*.db
+
+# 词库构建中间产物
+apps/desktop/src-tauri/resources/*.db.tmp
+
+# Python
+__pycache__/
+*.pyc
+
+# 本地工具目录
+.workbuddy/
+.openidea/

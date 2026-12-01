@@ -1,0 +1,351 @@
+name: Release
+
+# 触发方式：
+#   1. push 到 v* 标签（例如 v0.2.0）—— 权威发布路径，打 tag 即出包
+#   2. 手动 workflow_dispatch，可选 bump 版本：先构建验证，再自动递增版本、
+#      打 tag 并推送；推送 tag 会触发一次新的（权威）运行来完成正式发布
+#   3. PR —— 只做校验，不构建不发布
+#
+# 说明：手动 bump 这条路径只负责"产生 tag"，不直接发 Release，
+# 避免同一次发布出现两个 Release 或产物与 tag 不一致。
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: '发布前自动递增版本号'
+        required: true
+        default: 'none'
+        type: choice
+        options:
+          - none
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # 让 Rust 编译更快、更好定位链接错误
+  RUST_BACKTRACE: 1
+
+jobs:
+  # ───────────────────────────────────────────────
+  # 1. 前置校验：词库完整性与前端类型检查
+  # ───────────────────────────────────────────────
+  verify:
+    name: Verify (wordbanks + typecheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 生成词库
+        run: python scripts/build_wordbanks.py --demo-only
+
+      - name: 校验词库一致性
+        run: python scripts/check_wordbanks.py
+
+      - name: 校验多词库合并逻辑
+        run: python scripts/test_seed_merge.py
+
+      - name: 前端类型检查
+        run: pnpm --filter @desk-english/desktop typecheck
+
+  # ───────────────────────────────────────────────
+  # 2. Windows 桌面端：打包 exe（NSIS + MSI）
+  # ───────────────────────────────────────────────
+  build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    needs: verify
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-pc-windows-msvc
+            args: ''
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          # 不同 job 用不同 key，避免互相覆盖
+          key: windows-${{ matrix.target }}
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      # 词库必须在 cargo build 之前生成：
+      # db_seed.rs 用 include_bytes! 在编译期读取 resources/*.db
+      - name: 生成词库
+        run: python scripts/build_wordbanks.py --demo-only
+
+      - name: 校验词库
+        run: python scripts/check_wordbanks.py
+
+      - name: 构建 Tauri 应用
+        run: pnpm --filter @desk-english/desktop tauri build --target ${{ matrix.target }} ${{ matrix.args }}
+        env:
+          # 未配置签名时不签名，避免构建失败
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+
+      - name: 整理产物
+        shell: pwsh
+        run: |
+          $out = "artifacts/windows-${{ matrix.arch }}"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $bundle = "apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+          if (Test-Path $bundle) {
+            Get-ChildItem -Path $bundle -Recurse -Include *.exe,*.msi |
+              Where-Object { $_.Name -notlike '*__uninstaller*' } |
+              ForEach-Object { Copy-Item $_.FullName -Destination $out }
+          }
+          # 便携版：直接分发主程序
+          $exe = "apps/desktop/src-tauri/target/${{ matrix.target }}/release/desk-english.exe"
+          if (Test-Path $exe) { Copy-Item $exe -Destination $out }
+          Get-ChildItem $out | Select-Object Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-${{ matrix.arch }}
+          path: artifacts/windows-${{ matrix.arch }}/*
+          if-no-files-found: error
+
+  # ───────────────────────────────────────────────
+  # 3. Android：打包 apk
+  # ───────────────────────────────────────────────
+  build-android:
+    name: Build Android
+    needs: verify
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: android
+
+      - name: 安装 NDK
+        run: |
+          set -euo pipefail
+          # android-actions/setup-android 会安装 cmdline-tools，但路径不一定叫 latest，
+          # 用 sdkmanager 的实际位置更稳
+          SDKMANAGER=$(command -v sdkmanager || find "$ANDROID_HOME" -name sdkmanager -type f | head -n1)
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --install "ndk;27.0.12077973" > /dev/null
+          NDK_PATH="$ANDROID_HOME/ndk/27.0.12077973"
+          echo "NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
+          echo "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 生成词库
+        run: python3 scripts/build_wordbanks.py --demo-only
+
+      - name: 初始化 Android 工程
+        run: pnpm --filter @desk-english/desktop tauri android init
+
+      - name: 构建 APK
+        run: pnpm --filter @desk-english/desktop tauri android build --apk
+
+      - name: 整理产物
+        run: |
+          mkdir -p artifacts/android
+          find apps/desktop/src-tauri/gen/android -name "*.apk" -exec cp {} artifacts/android/ \;
+          ls -la artifacts/android
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-android
+          path: artifacts/android/*
+          if-no-files-found: error
+
+  # ───────────────────────────────────────────────
+  # 4. 自动打 tag（手动触发 + bump 时）
+  # ───────────────────────────────────────────────
+  auto-tag:
+    name: Auto bump & tag
+    needs: [build-windows, build-android]
+    if: github.event_name == 'workflow_dispatch' && inputs.bump != 'none'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 递增版本并同步配置文件
+        id: bump
+        run: |
+          set -euo pipefail
+          # 根 package.json 是版本唯一来源
+          npm version ${{ inputs.bump }} --no-git-tag-version
+          NEW=$(node -p "require('./package.json').version")
+          echo "new_version=${NEW}" >> $GITHUB_OUTPUT
+
+          NEW="$NEW" node -e "
+            const fs = require('fs');
+            const ver = process.env.NEW;
+            const files = [
+              'apps/desktop/package.json',
+              'apps/desktop/src-tauri/tauri.conf.json',
+              'apps/desktop/src-tauri/Cargo.toml',
+            ];
+            for (const f of files) {
+              if (!fs.existsSync(f)) continue;
+              let s = fs.readFileSync(f, 'utf8');
+              if (f.endsWith('.toml')) {
+                s = s.replace(/^version = \"[^\"]+\"/m, 'version = \"' + ver + '\"');
+              } else {
+                s = s.replace(/\"version\":\s*\"[^\"]+\"/, '\"version\": \"' + ver + '\"');
+              }
+              fs.writeFileSync(f, s);
+              console.log('updated', f, '->', ver);
+            }
+          "
+
+      - name: 提交并打 tag
+        run: |
+          set -euo pipefail
+          NEW="${{ steps.bump.outputs.new_version }}"
+          if [ -z "$NEW" ]; then
+            echo "版本号解析失败" >&2
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          # 无改动时也可能需要打 tag，因此提交失败不视为错误
+          git commit -m "chore(release): v${NEW}" || echo "nothing to commit"
+          git tag "v${NEW}"
+          git push origin HEAD --tags
+
+  # ───────────────────────────────────────────────
+  # 5. 创建 GitHub Release 并挂上安装包
+  # ───────────────────────────────────────────────
+  release:
+    name: Publish release
+    # 只由 tag 触发（含手动 bump 后推送的新 tag），避免重复发版
+    needs: [build-windows, build-android]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: false
+
+      - name: 汇总产物
+        run: |
+          mkdir -p release
+          find dist -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.apk" \) -exec cp {} release/ \;
+          ls -la release
+
+      - name: 解析版本与说明
+        id: meta
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          {
+            echo "## DeskEnglish v${VERSION}"
+            echo ""
+            echo "### 安装包"
+            echo "- Windows: \`.exe\` 安装版 / \`.msi\`"
+            echo "- Android: \`.apk\`"
+            echo ""
+            echo "### 词库"
+            echo "内置词库清单见 [\`scripts/wordbank_manifest.json\`](scripts/wordbank_manifest.json)。"
+            echo ""
+            echo "> 由 GitHub Actions 自动构建（${GITHUB_SHA}）"
+          } > notes.md
+
+      - name: 创建/更新 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: DeskEnglish v${{ steps.meta.outputs.version }}
+          body_path: notes.md
+          files: release/*
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

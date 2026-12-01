@@ -1,0 +1,19 @@
+{
+  "name": "desk-english",
+  "version": "0.1.0",
+  "private": true,
+  "description": "桌面常驻背单词应用 - Tauri 2 + Vue 3 + Rust + Hono + PostgreSQL",
+  "packageManager": "pnpm@10.34.9",
+  "scripts": {
+    "dev": "pnpm --filter @desk-english/desktop dev",
+    "dev:server": "pnpm --filter @desk-english/server dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "db:generate": "pnpm --filter @desk-english/server db:generate",
+    "db:migrate": "pnpm --filter @desk-english/server db:migrate",
+    "db:seed": "pnpm --filter @desk-english/server db:seed"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,1340 @@
+<script setup lang="ts">
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { getCurrentWindow, Window as TauriWindow } from '@tauri-apps/api/window';
+import {
+  initDb,
+  listDueWords,
+  addReviewEvent,
+  getSyncMeta,
+  listBookTags,
+  getBookStats,
+  getDailyGoal,
+  setDailyGoal,
+  getCurrentBook,
+  setCurrentBook,
+  type WordRow,
+} from './db';
+import {
+  login,
+  register,
+  sendCode,
+  aiExplainStream,
+  restoreTokens,
+  clearTokens,
+} from './api';
+import {
+  runSync,
+  setCurrentUser,
+  nextEventId,
+  startAutoSync,
+} from './sync-engine';
+
+/** ============ 学习数据 ============ */
+const words = ref<WordRow[]>([]);
+const index = ref(0);
+const current = ref<WordRow | null>(null);
+const batchSize = ref(20);
+const currentBook = ref('cet4_full');
+const availableBooks = ref<string[]>([]);
+const bookStats = ref<Record<string, { total: number }>>({});
+const cardRef = ref<HTMLElement | null>(null);
+
+/** 每日目标选项 */
+const dailyGoals = [5, 10, 20, 30, 50];
+
+/**
+ * 窗口角色：pet=置顶浮窗（可穿透/可拖拽），main=设置窗口（普通窗口，禁止穿透）。
+ * 两个窗口加载同一个前端，必须按 label 分流，否则设置窗口也会被命中检测循环穿透而点不动。
+ */
+const appWindow = getCurrentWindow();
+const isSettingsWindow = appWindow.label === 'main';
+
+/** ============ UI 状态 ============ */
+const showDefinition = ref(false);
+const aiText = ref('');
+const aiLoading = ref(false);
+
+/** 状态栏：面向用户的短句，不暴露设备 ID 等内部信息 */
+const status = ref('准备中…');
+const statusWarn = ref(false);
+const statusDetail = ref('');
+
+/** 设置/登录表单状态 */
+const loginMode = ref<'password' | 'code'>('password');
+const loginTarget = ref('');
+const loginPassword = ref('');
+const loginCode = ref('');
+const codeSending = ref(false);
+const codeCooldown = ref(0);
+const loginUserId = ref<string | null>(null);
+const accountLabel = ref('');
+const isRegistering = ref(false);
+
+/** 登录表单的第二个输入框：验证码 / 密码共用一个绑定值 */
+const credentialValue = computed({
+  get: () => (loginMode.value === 'code' ? loginCode.value : loginPassword.value),
+  set: (v: string) => {
+    if (loginMode.value === 'code') loginCode.value = v;
+    else loginPassword.value = v;
+  },
+});
+
+/** 托盘事件解绑函数 */
+let unlisteners: UnlistenFn[] = [];
+let codeTimer: number | undefined;
+
+/** 进度：已评分 / 本轮总数 */
+const progress = computed(() =>
+  words.value.length === 0 ? 0 : Math.round((index.value / words.value.length) * 100)
+);
+
+/** ============ 生命周期 ============ */
+onMounted(async () => {
+  try {
+    await initDb();
+    await getSyncMeta(); // 确保设备元数据已初始化
+
+    // 加载可用词库
+    availableBooks.value = await listBookTags();
+    
+    // 恢复上次选中的词库
+    const savedBook = await getCurrentBook();
+    if (savedBook && availableBooks.value.includes(savedBook)) {
+      currentBook.value = savedBook;
+    } else if (availableBooks.value.length > 0) {
+      currentBook.value = availableBooks.value[0];
+    }
+    
+    // 恢复每日目标
+    const goal = await getDailyGoal();
+    batchSize.value = goal;
+
+    // 恢复上次登录态：token 有效则保持登录，失效则回到离线模式
+    const restoredUserId = await restoreTokens();
+    if (restoredUserId) {
+      loginUserId.value = restoredUserId;
+      setCurrentUser(restoredUserId);
+      accountLabel.value = '已登录账户';
+      status.value = '正在恢复登录…';
+      // 刷新 token 并拉一次同步；失败不阻断本地背词，只降级为离线
+      const synced = await runSync().catch(() => null);
+      status.value = synced ? '已登录 · 已同步' : '已登录 · 离线模式';
+    }
+
+    await loadWords();
+
+    // 托盘菜单触发的事件（两个窗口都监听，避免只有浮窗在线时漏响应）
+    unlisteners.push(
+      await listen('tray-open-settings', () => {
+        void openSettingsWindow();
+      })
+    );
+    unlisteners.push(
+      await listen('tray-sync', () => {
+        void doSync();
+      })
+    );
+
+    // 设置窗口是普通窗口：不启动穿透、不抢焦点、不做自动同步
+    if (isSettingsWindow) return;
+
+    // 关键：浮窗配置 visible:false，必须主动显示，否则用户看不到窗口
+    await invoke('show_pet_window');
+    await nextTick();
+    await reportHitRegions();
+
+    window.addEventListener('resize', reportHitRegions);
+    window.addEventListener('keydown', onKeydown);
+
+    startAutoSync();
+  } catch (err) {
+    // 显示真实原因，避免用「请重启」掩盖可诊断的问题
+    status.value = '初始化失败';
+    statusWarn.value = true;
+    statusDetail.value = `本地数据加载失败：${err instanceof Error ? err.message : String(err)}`;
+    console.error('[DeskEnglish] 初始化失败:', err);
+  }
+});
+
+onBeforeUnmount(() => {
+  unlisteners.forEach((fn) => fn());
+  window.removeEventListener('resize', reportHitRegions);
+  window.removeEventListener('keydown', onKeydown);
+  if (codeTimer) window.clearInterval(codeTimer);
+});
+
+/**
+ * 上报卡片矩形给 Rust 命中检测线程。
+ * 缺少这一步，HIT_REGIONS 为空 → 浮窗永远穿透 → 用户点不到任何按钮。
+ */
+async function reportHitRegions(): Promise<void> {
+  const el = cardRef.value;
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  try {
+    await invoke('set_hit_regions', {
+      regions: [
+        {
+          x: Math.round(r.left),
+          y: Math.round(r.top),
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+        },
+      ],
+    });
+  } catch (err) {
+    console.warn('[DeskEnglish] 命中区域上报失败:', err);
+  }
+}
+
+/** ============ 学习流程 ============ */
+async function loadWords(): Promise<void> {
+  words.value = await listDueWords(loginUserId.value, currentBook.value, batchSize.value);
+  index.value = 0;
+  resetCardState();
+  
+  // 加载词库统计
+  const stats = await getBookStats(currentBook.value);
+  bookStats.value[currentBook.value] = stats;
+  
+  if (words.value.length === 0) {
+    status.value = '今日复习已完成';
+  } else {
+    status.value = loginUserId.value ? '已登录' : '离线学习';
+  }
+}
+
+/** 切换词库 */
+async function switchBook(tag: string) {
+  currentBook.value = tag;
+  await setCurrentBook(tag);
+  index.value = 0;
+  await loadWords();
+  statusDetail.value = `已切换到${getBookName(tag)}`;
+}
+
+/** 获取词库显示名称 */
+function getBookName(tag: string): string {
+  const names: Record<string, string> = {
+    'primary': '小学英语',
+    'middle_core': '初中核心800词',
+    'middle_full': '中考英语词汇',
+    'high': '高中英语词汇',
+    'cet4_high': '四级高频700词',
+    'cet4_mid': '四级高频1000词',
+    'cet4_full': '四级完整词汇',
+    'cet6': '六级词汇',
+    'postgraduate': '考研词汇',
+    'toefl': '托福词汇',
+    'ielts': '雅思词汇',
+    'gre_abridged': 'GRE精简词汇',
+    'gre_full': 'GRE完整词汇',
+    'business': '商务英语',
+    'medical': '医学英语',
+    'legal': '法律英语',
+    'computer': '计算机英语',
+    'finance': '金融英语',
+  };
+  return names[tag] || tag;
+}
+
+/** 更新每日学习目标 */
+async function updateDailyGoal(goal: number) {
+  await setDailyGoal(goal);
+  batchSize.value = goal;
+  await loadWords(); // 重新加载以应用新目标
+  statusDetail.value = `每日目标已更新为 ${goal} 词`;
+}
+
+function resetCardState(): void {
+  showDefinition.value = false;
+  aiText.value = '';
+  aiLoading.value = false;
+  current.value = words.value[index.value] ?? null;
+}
+
+/** 评分（1-4）后写入事件并切换下一个词 */
+async function grade(g: 1 | 2 | 3 | 4): Promise<void> {
+  if (!current.value) return;
+  try {
+    const eventId = await nextEventId();
+    const meta = await getSyncMeta();
+    await addReviewEvent(
+      {
+        eventId,
+        wordId: current.value.id,
+        grade: g,
+        reviewedAt: Date.now(),
+        deviceId: meta.device_id,
+      },
+      loginUserId.value
+    );
+  } catch (err) {
+    status.value = '本地保存失败，请重试';
+    statusWarn.value = true;
+    statusDetail.value = String(err);
+    console.error('[DeskEnglish] 保存复习事件失败:', err);
+    return;
+  }
+
+  index.value += 1;
+  resetCardState();
+}
+
+/** 全部完成后再学一批 */
+async function loadMore(): Promise<void> {
+  batchSize.value += 10;
+  await loadWords();
+}
+
+/** 重新从第一词开始 */
+async function restartRound(): Promise<void> {
+  index.value = 0;
+  resetCardState();
+  status.value = loginUserId.value ? '已登录' : '离线学习';
+}
+
+/** 翻转释义 */
+function flip(): void {
+  showDefinition.value = !showDefinition.value;
+}
+
+/** 播放发音 */
+async function speak(): Promise<void> {
+  if (!current.value) return;
+  try {
+    await invoke('speak_text', { text: current.value.word });
+  } catch (err) {
+    status.value = '发音不可用';
+    statusWarn.value = true;
+    statusDetail.value = String(err);
+    console.error(err);
+  }
+}
+
+/** AI 释义（流式） */
+async function askAi(): Promise<void> {
+  if (!current.value || aiLoading.value) return;
+  aiLoading.value = true;
+  aiText.value = '';
+  try {
+    await aiExplainStream(
+      current.value.word,
+      (text) => (aiText.value += text),
+      () => (aiLoading.value = false)
+    );
+  } catch (err) {
+    aiText.value = `生成失败：${err}`;
+    aiLoading.value = false;
+  }
+}
+
+/** 手动同步 */
+async function doSync(): Promise<void> {
+  if (!loginUserId.value) {
+    status.value = '登录后可使用云同步';
+    statusWarn.value = true;
+    return;
+  }
+  status.value = '正在同步…';
+  statusWarn.value = false;
+  try {
+    const result = await runSync();
+    status.value = '已同步 · 刚刚';
+    statusDetail.value = `上行 ${result.accepted} 条，更新 ${result.changed} 个词`;
+    await loadWords();
+  } catch (err) {
+    status.value = '同步失败，点设置重试';
+    statusWarn.value = true;
+    statusDetail.value = String(err);
+  }
+}
+
+/** ============ 键盘快捷键 ============ */
+function onKeydown(e: KeyboardEvent): void {
+  const tag = (e.target as HTMLElement)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (!current.value) return;
+
+  if (['1', '2', '3', '4'].includes(e.key)) {
+    e.preventDefault();
+    void grade(Number(e.key) as 1 | 2 | 3 | 4);
+  } else if (e.code === 'Space') {
+    e.preventDefault();
+    flip();
+  } else if (e.key.toLowerCase() === 's') {
+    void speak();
+  }
+}
+
+/** ============ 登录/注册 ============ */
+async function doSendCode(): Promise<void> {
+  if (codeSending.value || codeCooldown.value > 0 || !loginTarget.value.trim()) return;
+  codeSending.value = true;
+  try {
+    const isEmail = loginTarget.value.includes('@');
+    await sendCode({
+      target: loginTarget.value.trim(),
+      channel: isEmail ? 'email' : 'sms',
+      scene: isRegistering.value ? 'register' : 'login',
+    });
+    statusDetail.value = '验证码已发送，5 分钟内有效';
+    codeCooldown.value = 60;
+    codeTimer = window.setInterval(() => {
+      codeCooldown.value -= 1;
+      if (codeCooldown.value <= 0 && codeTimer) window.clearInterval(codeTimer);
+    }, 1000);
+  } catch (err) {
+    statusDetail.value = `发送失败：${err}`;
+  } finally {
+    codeSending.value = false;
+  }
+}
+
+async function doLogin(): Promise<void> {
+  try {
+    const target = loginTarget.value.trim();
+    const isEmail = target.includes('@');
+    const base = {
+      deviceId: (await getSyncMeta()).device_id,
+      platform: 'windows' as const,
+    };
+    const identity = isEmail ? { email: target } : { phone: target };
+    const credential =
+      loginMode.value === 'code' ? { code: loginCode.value } : { password: loginPassword.value };
+
+    const res = isRegistering.value
+      ? await register({
+          ...base,
+          ...identity,
+          ...credential,
+          codeScene: 'register',
+        })
+      : await login({ ...base, ...identity, ...credential });
+
+    loginUserId.value = res.user.id;
+    accountLabel.value = maskAccount(target, isEmail ? 'email' : 'phone');
+    setCurrentUser(res.user.id);
+    status.value = '已登录 · 正在同步…';
+    statusWarn.value = false;
+    await runSync().catch(() => {});
+    await loadWords();
+  } catch (err) {
+    statusDetail.value = `${isRegistering.value ? '注册' : '登录'}失败：${err}`;
+  }
+}
+
+/** 账号脱敏展示：邮箱保留首尾，手机号只留后四位 */
+function maskAccount(target: string, kind: 'email' | 'phone'): string {
+  if (kind === 'email') {
+    const [name, domain] = target.split('@');
+    if (!domain) return target;
+    const head = name.slice(0, 2);
+    const tail = name.length > 4 ? name.slice(-2) : '';
+    return `${head}***${tail}@${domain}`;
+  }
+  return target.length > 4 ? `${'*'.repeat(target.length - 4)}${target.slice(-4)}` : target;
+}
+
+function doLogout(): void {
+  clearTokens();
+  loginUserId.value = null;
+  accountLabel.value = '';
+  setCurrentUser(null);
+  status.value = '已退出 · 离线学习';
+  statusDetail.value = '';
+  void loadWords();
+}
+
+/** 隐藏当前所在窗口：浮窗隐藏到托盘，设置窗口则关闭 */
+async function hideWindow(): Promise<void> {
+  if (isSettingsWindow) {
+    await appWindow.hide();
+  } else {
+    await invoke('hide_pet_window');
+  }
+}
+
+/** 从浮窗的「···」打开独立设置窗口（普通窗口，可正常点击/移动/关闭） */
+async function openSettingsWindow(): Promise<void> {
+  const settings = await TauriWindow.getByLabel('main');
+  if (!settings) return;
+  await settings.show();
+  await settings.setFocus();
+}
+
+/** 退出程序：二次确认，避免误触结束学习 */
+async function quitApp(): Promise<void> {
+  if (!window.confirm('确定要退出 DeskEnglish 吗？')) return;
+  await invoke('quit_app');
+}
+
+/**
+ * 原生拖拽：CSS 的 -webkit-app-region 在带滚动的覆盖层里不可靠，
+ * 由 Tauri 接管 pointerdown 直接触发窗口拖动。
+ */
+async function startWindowDrag(e: PointerEvent): Promise<void> {
+  // 只响应左键，避免和按钮点击冲突
+  if (e.button !== 0) return;
+  const target = e.target as HTMLElement;
+  if (target.closest('button, input')) return;
+  try {
+    await getCurrentWindow().startDragging();
+  } catch (err) {
+    console.warn('[DeskEnglish] 窗口拖拽失败:', err);
+  }
+}
+</script>
+
+<template>
+  <!-- ===== 设置窗口：普通窗口，有系统边框，可正常点击/移动/关闭 ===== -->
+  <div v-if="isSettingsWindow" class="settings-page">
+    <header class="settings-header">
+      <h2>账号与设置</h2>
+      <span class="settings-sub">DeskEnglish · 桌面背单词</span>
+    </header>
+
+    <section class="settings-section">
+      <h3>学习进度</h3>
+      <p class="settings-line">本轮 {{ words.length }} 词 · 已复习 {{ index }} 词</p>
+      <button class="ghost-btn" @click="restartRound">重新开始本轮</button>
+    </section>
+
+    <section class="settings-section">
+      <h3>学习计划</h3>
+      <div class="goal-selector">
+        <span class="goal-label">每日新词：</span>
+        <div class="goal-options">
+          <button 
+            v-for="g in dailyGoals" 
+            :key="g"
+            :class="['goal-btn', { active: batchSize === g }]"
+            @click="updateDailyGoal(g)"
+          >
+            {{ g }}
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="settings-section">
+      <h3>词库选择</h3>
+      <div class="book-grid">
+        <button 
+          v-for="book in availableBooks" 
+          :key="book"
+          :class="['book-card', { active: currentBook === book }]"
+          @click="switchBook(book)"
+        >
+          <div class="book-name">{{ getBookName(book) }}</div>
+          <div class="book-count">{{ bookStats[book]?.total || '—' }} 词</div>
+        </button>
+      </div>
+      <div class="book-hint">提示：点击词库卡片即可切换，学习进度独立计算</div>
+    </section>
+
+    <section class="settings-section">
+      <h3>账号与同步</h3>
+      <!-- 已登录 -->
+      <template v-if="loginUserId">
+        <div class="account-chip">
+          <div class="avatar">{{ accountLabel.slice(0, 1).toUpperCase() }}</div>
+          <div class="info">
+            <div class="name">{{ accountLabel }}</div>
+            <div class="desc">已登录 · 多设备同步已开启</div>
+          </div>
+        </div>
+        <button class="primary-btn" @click="doSync">立即同步</button>
+        <button class="ghost-btn" @click="doLogout">退出登录</button>
+      </template>
+      <!-- 未登录：极简表单 -->
+      <template v-else>
+        <div class="auth-switch">
+          <span>{{ isRegistering ? '还没有账号？' : '已有账号？' }}</span>
+          <button @click="isRegistering = !isRegistering">
+            {{ isRegistering ? '去登录' : '去注册' }}
+          </button>
+        </div>
+        <input v-model="loginTarget" class="field" placeholder="手机号或邮箱" autocomplete="username" />
+        <div class="code-row">
+          <input
+            v-model="credentialValue"
+            class="field"
+            :type="loginMode === 'code' ? 'text' : 'password'"
+            :placeholder="loginMode === 'code' ? '验证码' : '密码'"
+            :inputmode="loginMode === 'code' ? 'numeric' : 'text'"
+            :maxlength="loginMode === 'code' ? 6 : undefined"
+          />
+          <button v-if="loginMode === 'code'" class="code-btn" :disabled="codeSending || codeCooldown > 0 || !loginTarget.trim()" @click="doSendCode">
+            {{ codeCooldown > 0 ? `${codeCooldown}s` : '发送' }}
+          </button>
+        </div>
+        <button class="primary-btn" @click="doLogin">{{ isRegistering ? '注册并登录' : '登录' }}</button>
+        <button class="mode-link" @click="loginMode = loginMode === 'code' ? 'password' : 'code'">
+          {{ loginMode === 'code' ? '改用密码登录' : '改用验证码登录' }}
+        </button>
+        <div class="overlay-note">未登录也能背单词；登录后可用同步与 AI 释义。</div>
+      </template>
+      <div v-if="statusDetail" class="overlay-status">{{ statusDetail }}</div>
+    </section>
+
+    <section class="settings-section">
+      <h3>窗口</h3>
+      <div class="window-actions">
+        <button class="ghost-btn" @click="hideWindow">关闭设置窗口</button>
+        <button class="ghost-btn danger" @click="quitApp">退出程序</button>
+      </div>
+      <div class="tray-hint">单词卡隐藏后，点任务栏右下角托盘图标或按 Ctrl+Shift+D 恢复</div>
+    </section>
+  </div>
+
+  <!-- ===== 浮窗：置顶、可穿透、可拖拽 ===== -->
+  <div v-else class="float-window">
+    <div class="card" ref="cardRef">
+      <!-- 顶部进度 + 拖动条 -->
+      <div class="progress-track"><div class="progress-fill" :style="{ width: progress + '%' }" /></div>
+      <div class="drag-handle" @pointerdown="startWindowDrag">
+        <span class="counter">{{ current ? `${index + 1} / ${words.length}` : `0 / ${words.length}` }}</span>
+        <div class="handle-actions">
+          <button class="icon-btn-mini" @click="hideWindow" title="隐藏到托盘">—</button>
+          <button class="menu-dots" @click="openSettingsWindow" title="账号与设置">···</button>
+        </div>
+      </div>
+
+      <!-- 学习区 -->
+      <template v-if="current">
+        <div class="word-stage" :key="current.id">
+          <div class="word">{{ current.word }}</div>
+          <div class="phonetic">{{ current.phonetic ?? '' }}</div>
+
+          <!-- 释义未展开：轻提示 -->
+          <div v-if="!showDefinition" class="reveal-hint" @click="flip">点击显示释义 · 空格键</div>
+
+          <!-- 释义展开：词库释义 + AI 气泡 -->
+          <div v-else class="definition-panel">
+            <div class="definition-card">
+              {{ current.definition }}
+              <span v-if="current.example" class="example">{{ current.example }}</span>
+            </div>
+            <div v-if="aiText || aiLoading" class="ai-bubble">
+              <span class="ai-label">AI 释义</span>
+              <div class="ai-text" :class="{ 'ai-loading-dots': aiLoading && !aiText }">
+                {{ aiLoading && !aiText ? '正在生成' : aiText }}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 工具行：次要操作降级为图标 -->
+        <div class="tool-row">
+          <button class="icon-btn" @click="speak" title="发音 (S)">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9 9 0 0 1 0 14"/></svg>
+          </button>
+          <button class="icon-btn" :class="{ 'is-active': showDefinition }" @click="flip" :title="showDefinition ? '隐藏释义 (空格)' : '显示释义 (空格)'">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+          <button class="icon-btn" :class="{ 'is-active': aiText && !aiLoading }" @click="askAi" :disabled="aiLoading" title="AI 释义">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 1.9 5.8L20 10.7l-5.1 3.7L16.8 20 12 16.9 7.2 20l1.9-5.6L4 10.7l6.1-1.9L12 3z"/></svg>
+          </button>
+          <span class="spacer" />
+          <span class="shortcut-hint" v-if="showDefinition">按 1 2 3 4 评分</span>
+          <span class="shortcut-hint" v-else>Ctrl+Shift+D 隐藏</span>
+        </div>
+
+        <!-- 评分：主操作，色彩编码 -->
+        <div v-if="showDefinition" class="grade-row">
+          <button class="grade-btn again" @click="grade(1)"><span class="key">1</span>重来</button>
+          <button class="grade-btn hard" @click="grade(2)"><span class="key">2</span>困难</button>
+          <button class="grade-btn good" @click="grade(3)"><span class="key">3</span>良好</button>
+          <button class="grade-btn easy" @click="grade(4)"><span class="key">4</span>简单</button>
+        </div>
+      </template>
+
+      <!-- 完成态：有下一步引导，不是死胡同 -->
+      <div v-else class="done-state">
+        <div class="done-icon">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7"/></svg>
+        </div>
+        <div class="done-title">本轮完成</div>
+        <div class="done-sub">已复习 {{ index }} 个单词</div>
+        <button @click="loadMore">再学 10 个</button>
+      </div>
+
+      <!-- 状态栏：用户友好文案，不含设备 ID -->
+      <div class="status-bar">
+        <span class="status-dot" :class="{ warn: statusWarn }" />
+        <span>{{ status }}</span>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+/* ===== 设置窗口样式 ===== */
+.settings-page {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 24px;
+  background: white;
+  min-height: 100vh;
+}
+
+.settings-header {
+  margin-bottom: 24px;
+  border-bottom: 2px solid #e5e7eb;
+  padding-bottom: 16px;
+}
+
+.settings-header h2 {
+  margin: 0 0 4px 0;
+  color: #1f2937;
+}
+
+.settings-sub {
+  font-size: 14px;
+  color: #6b7280;
+}
+
+.settings-section {
+  margin-bottom: 32px;
+  padding: 20px;
+  background: #f9fafb;
+  border-radius: 12px;
+}
+
+.settings-section h3 {
+  margin: 0 0 16px 0;
+  color: #374151;
+  font-size: 16px;
+}
+
+.settings-line {
+  margin: 8px 0;
+  color: #4b5563;
+}
+
+/* 每日目标选择器 */
+.goal-selector {
+  margin-top: 12px;
+}
+
+.goal-label {
+  display: block;
+  margin-bottom: 8px;
+  color: #4b5563;
+  font-weight: 500;
+}
+
+.goal-options {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.goal-btn {
+  padding: 8px 20px;
+  border: 2px solid #e5e7eb;
+  border-radius: 8px;
+  background: white;
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 500;
+  transition: all 0.2s;
+}
+
+.goal-btn:hover {
+  border-color: #4f46e5;
+  transform: translateY(-1px);
+}
+
+.goal-btn.active {
+  background: #4f46e5;
+  color: white;
+  border-color: #4f46e5;
+}
+
+/* 词库网格 */
+.book-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.book-card {
+  padding: 16px 12px;
+  border: 2px solid #e5e7eb;
+  border-radius: 10px;
+  text-align: center;
+  cursor: pointer;
+  transition: all 0.2s;
+  background: white;
+}
+
+.book-card:hover {
+  border-color: #4f46e5;
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.15);
+}
+
+.book-card.active {
+  border-color: #4f46e5;
+  background: #eef2ff;
+  box-shadow: 0 2px 8px rgba(79, 70, 229, 0.2);
+}
+
+.book-name {
+  font-weight: 600;
+  margin-bottom: 6px;
+  color: #1f2937;
+  font-size: 14px;
+}
+
+.book-count {
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.book-hint {
+  margin-top: 12px;
+  font-size: 13px;
+  color: #6b7280;
+  font-style: italic;
+}
+
+/* 账号相关 */
+.account-chip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  background: white;
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+
+.avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: #4f46e5;
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 18px;
+}
+
+.info .name {
+  font-weight: 600;
+  color: #1f2937;
+}
+
+.info .desc {
+  font-size: 13px;
+  color: #6b7280;
+}
+
+.auth-switch {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  font-size: 14px;
+  color: #6b7280;
+}
+
+.auth-switch button {
+  background: none;
+  border: none;
+  color: #4f46e5;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.field {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  margin-bottom: 12px;
+  font-size: 14px;
+}
+
+.code-row {
+  display: flex;
+  gap: 8px;
+}
+
+.code-row .field {
+  flex: 1;
+  margin-bottom: 0;
+}
+
+.code-btn {
+  padding: 10px 16px;
+  background: #4f46e5;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.code-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.primary-btn {
+  width: 100%;
+  padding: 12px;
+  background: #4f46e5;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-top: 12px;
+  transition: background 0.2s;
+}
+
+.primary-btn:hover {
+  background: #4338ca;
+}
+
+.ghost-btn {
+  width: 100%;
+  padding: 10px;
+  background: transparent;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  font-size: 14px;
+  cursor: pointer;
+  margin-top: 8px;
+  transition: all 0.2s;
+}
+
+.ghost-btn:hover {
+  background: #f3f4f6;
+  border-color: #9ca3af;
+}
+
+.ghost-btn.danger {
+  color: #dc2626;
+  border-color: #fca5a5;
+}
+
+.ghost-btn.danger:hover {
+  background: #fef2f2;
+}
+
+.mode-link {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  background: none;
+  border: none;
+  color: #4f46e5;
+  font-size: 13px;
+  cursor: pointer;
+  margin-top: 8px;
+}
+
+.overlay-note {
+  margin-top: 12px;
+  padding: 10px;
+  background: #eff6ff;
+  border-left: 3px solid #3b82f6;
+  font-size: 13px;
+  color: #1e40af;
+  border-radius: 4px;
+}
+
+.overlay-status {
+  margin-top: 12px;
+  padding: 10px;
+  background: #fef3c7;
+  border-left: 3px solid #f59e0b;
+  font-size: 13px;
+  color: #92400e;
+  border-radius: 4px;
+}
+
+.window-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.window-actions .ghost-btn {
+  flex: 1;
+  margin-top: 0;
+}
+
+.tray-hint {
+  margin-top: 12px;
+  font-size: 13px;
+  color: #6b7280;
+  font-style: italic;
+}
+
+/* ===== 浮窗样式（保持原有）===== */
+.float-window {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+
+.card {
+  width: 320px;
+  height: 440px;
+  background: rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(10px);
+  border-radius: 16px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  position: relative;
+}
+
+.progress-track {
+  height: 4px;
+  background: #e5e7eb;
+  border-radius: 2px;
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #4f46e5, #7c3aed);
+  transition: width 0.3s ease;
+}
+
+.drag-handle {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+  cursor: grab;
+  user-select: none;
+}
+
+.counter {
+  font-size: 13px;
+  color: #6b7280;
+  font-weight: 500;
+}
+
+.handle-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.icon-btn-mini {
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 4px;
+  font-size: 16px;
+  line-height: 1;
+  color: #6b7280;
+}
+
+.icon-btn-mini:hover {
+  background: #f3f4f6;
+}
+
+.menu-dots {
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 4px;
+  font-size: 18px;
+  line-height: 1;
+  color: #6b7280;
+}
+
+.menu-dots:hover {
+  background: #f3f4f6;
+}
+
+.word-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+}
+
+.word {
+  font-size: 32px;
+  font-weight: 700;
+  color: #1f2937;
+  margin-bottom: 8px;
+}
+
+.phonetic {
+  font-size: 16px;
+  color: #6b7280;
+  margin-bottom: 20px;
+}
+
+.reveal-hint {
+  padding: 12px 24px;
+  background: #f3f4f6;
+  border-radius: 8px;
+  color: #6b7280;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.reveal-hint:hover {
+  background: #e5e7eb;
+}
+
+.definition-panel {
+  width: 100%;
+}
+
+.definition-card {
+  padding: 16px;
+  background: #f9fafb;
+  border-radius: 8px;
+  margin-bottom: 12px;
+  font-size: 15px;
+  line-height: 1.6;
+  color: #374151;
+}
+
+.example {
+  display: block;
+  margin-top: 8px;
+  font-size: 13px;
+  color: #6b7280;
+  font-style: italic;
+}
+
+.ai-bubble {
+  padding: 12px;
+  background: #eff6ff;
+  border-radius: 8px;
+  border-left: 3px solid #3b82f6;
+}
+
+.ai-label {
+  display: block;
+  font-size: 12px;
+  color: #1e40af;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.ai-text {
+  font-size: 13px;
+  color: #1e3a8a;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.ai-loading-dots::after {
+  content: '...';
+  animation: dots 1.5s steps(4, end) infinite;
+}
+
+@keyframes dots {
+  0%, 20% { content: ''; }
+  40% { content: '.'; }
+  60% { content: '..'; }
+  80%, 100% { content: '...'; }
+}
+
+.tool-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #e5e7eb;
+}
+
+.icon-btn {
+  width: 36px;
+  height: 36px;
+  border: 1px solid #e5e7eb;
+  background: white;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s;
+  color: #6b7280;
+}
+
+.icon-btn:hover {
+  border-color: #4f46e5;
+  color: #4f46e5;
+  background: #f9fafb;
+}
+
+.icon-btn.is-active {
+  background: #4f46e5;
+  border-color: #4f46e5;
+  color: white;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.shortcut-hint {
+  font-size: 12px;
+  color: #9ca3af;
+}
+
+.grade-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.grade-btn {
+  padding: 10px 8px;
+  border: none;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.grade-btn .key {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.grade-btn.again {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.grade-btn.again:hover {
+  background: #fecaca;
+}
+
+.grade-btn.hard {
+  background: #fef3c7;
+  color: #d97706;
+}
+
+.grade-btn.hard:hover {
+  background: #fde68a;
+}
+
+.grade-btn.good {
+  background: #d1fae5;
+  color: #059669;
+}
+
+.grade-btn.good:hover {
+  background: #a7f3d0;
+}
+
+.grade-btn.easy {
+  background: #dbeafe;
+  color: #2563eb;
+}
+
+.grade-btn.easy:hover {
+  background: #bfdbfe;
+}
+
+.done-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.done-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: #d1fae5;
+  color: #059669;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.done-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: #1f2937;
+}
+
+.done-sub {
+  font-size: 14px;
+  color: #6b7280;
+  margin-bottom: 16px;
+}
+
+.done-state button {
+  padding: 10px 24px;
+  background: #4f46e5;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #e5e7eb;
+  font-size: 13px;
+  color: #6b7280;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10b981;
+}
+
+.status-dot.warn {
+  background: #f59e0b;
+}
+</style>

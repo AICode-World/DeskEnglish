@@ -1,0 +1,10 @@
+﻿packages:
+  - 'apps/*'
+  - 'packages/*'
+
+# 允许执行安装脚本的依赖白名单。
+# 之前这里被写成了逐字符的键（'2'、','、'a' 等），是无效配置，CI 会直接报错。
+onlyBuiltDependencies:
+  - argon2
+  - esbuild
+  - '@tauri-apps/cli'
