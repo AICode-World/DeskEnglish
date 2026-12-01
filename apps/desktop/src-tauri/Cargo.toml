@@ -1,6 +1,6 @@
 [package]
 name = "desk-english"
-version = "0.1.0"
+version = "0.1.1"
 description = "DeskEnglish - 桌面常驻背单词应用"
 authors = ["DeskEnglish"]
 edition = "2021"
