@@ -140,15 +140,27 @@ jobs:
           $out = "artifacts/windows-${{ matrix.arch }}"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           $bundle = "apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
-          if (Test-Path $bundle) {
-            Get-ChildItem -Path $bundle -Recurse -Include *.exe,*.msi |
-              Where-Object { $_.Name -notlike '*__uninstaller*' } |
-              ForEach-Object { Copy-Item $_.FullName -Destination $out }
+
+          if (-not (Test-Path $bundle)) {
+            Write-Error "bundle 目录不存在: $bundle（构建可能失败）"
+            exit 1
           }
-          # 便携版：直接分发主程序
+
+          # 安装包（排除卸载器）
+          Get-ChildItem -Path $bundle -Recurse -Include *.exe,*.msi |
+            Where-Object { $_.Name -notlike '*__uninstaller*' } |
+            ForEach-Object { Copy-Item $_.FullName -Destination $out -Force }
+
+          # 便携版：主程序
           $exe = "apps/desktop/src-tauri/target/${{ matrix.target }}/release/desk-english.exe"
-          if (Test-Path $exe) { Copy-Item $exe -Destination $out }
-          Get-ChildItem $out | Select-Object Name, Length
+          if (Test-Path $exe) { Copy-Item $exe -Destination $out -Force }
+
+          $files = Get-ChildItem $out -File
+          if ($files.Count -eq 0) {
+            Write-Error "未收集到任何安装包，产物目录为空"
+            exit 1
+          }
+          $files | Select-Object Name, Length | Format-Table -AutoSize
 
       - uses: actions/upload-artifact@v4
         with:
@@ -217,8 +229,15 @@ jobs:
 
       - name: 整理产物
         run: |
+          set -euo pipefail
           mkdir -p artifacts/android
-          find apps/desktop/src-tauri/gen/android -name "*.apk" -exec cp {} artifacts/android/ \;
+          # tauri android build 的 APK 在 gen/android 下，路径随构建类型变化，用 find 兜底
+          found=$(find apps/desktop/src-tauri/gen/android -name "*.apk" -type f | wc -l)
+          if [ "$found" -eq 0 ]; then
+            echo "未找到任何 APK，构建可能失败" >&2
+            exit 1
+          fi
+          find apps/desktop/src-tauri/gen/android -name "*.apk" -type f -exec cp {} artifacts/android/ \;
           ls -la artifacts/android
 
       - uses: actions/upload-artifact@v4
