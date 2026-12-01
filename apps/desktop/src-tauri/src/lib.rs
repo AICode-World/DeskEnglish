@@ -16,12 +16,22 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_sql::Builder::default().build())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        // 自动更新与会话重启：升级后重启进程用
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
+        // 进程重启（更新后 relaunch 用）：两端都可用
+        .plugin(tauri_plugin_process::init());
+
+    // 自动更新仅桌面端有意义（移动端应用商店负责分发），
+    // 且插件在移动端 target 上会引入不必要的依赖。
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+        // 全局快捷键仅桌面端可用：tauri-plugin-global-shortcut 在 Android/iOS 上
+        // 没有 Builder（会报 cannot find Builder in tauri_plugin_global_shortcut）。
+        builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    }
+
+    builder
         .setup(|app| {
             // 桌面端：初始化悬浮窗（配置见 tauri.conf.json）
             // 移动端没有 pet 窗口（Android 用系统悬浮窗），必须跳过，
