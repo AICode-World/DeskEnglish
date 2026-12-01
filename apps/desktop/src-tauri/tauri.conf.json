@@ -58,7 +58,7 @@
     "updater": {
       "pubkey": "",
       "endpoints": [
-        "https://github.com/OWNER/REPO/releases/latest/download/latest.json"
+        "https://github.com/AICode-World/DeskEnglish/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"
