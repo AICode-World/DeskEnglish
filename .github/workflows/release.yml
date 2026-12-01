@@ -194,8 +194,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
       - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
@@ -211,16 +209,57 @@ jobs:
         with:
           key: android
 
-      - name: 安装 NDK
+      # 不用 android-actions/setup-android@v3：
+      # 该 action 会执行 `sdkmanager tools`，但新版 SDK 仓库已不再提供 "tools" 包，
+      # 导致 "Failed to find package 'tools'" 直接失败。
+      # 这里手动下载 cmdline-tools 并安装所需组件。
+      - name: 安装 Android SDK
         run: |
           set -euo pipefail
-          # android-actions/setup-android 会安装 cmdline-tools，但路径不一定叫 latest，
-          # 用 sdkmanager 的实际位置更稳
-          SDKMANAGER=$(command -v sdkmanager || find "$ANDROID_HOME" -name sdkmanager -type f | head -n1)
-          echo "sdkmanager: $SDKMANAGER"
-          yes | "$SDKMANAGER" --install "ndk;27.0.12077973" > /dev/null
+          SDK_ROOT="$HOME/android-sdk"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+
+          CMDLINE_ZIP="commandlinetools-linux-11076708_latest.zip"
+          echo "下载 Android commandline-tools..."
+          curl -sSL --retry 3 --max-time 300 -o /tmp/cmdline-tools.zip \
+            "https://dl.google.com/android/repository/${CMDLINE_ZIP}"
+          unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-unzipped
+          mv /tmp/cmdline-tools-unzipped/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
+
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$PATH"
+
+          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> $GITHUB_ENV
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> $GITHUB_PATH
+
+          echo "sdkmanager 版本："
+          sdkmanager --version
+
+      - name: 安装 SDK 组件与 NDK
+        run: |
+          set -euo pipefail
+          # 接受许可（新版 sdkmanager 用 --licenses，不再需要 "tools" 包）
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+          echo "安装 platform-tools / platforms / build-tools / NDK..."
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;27.0.12077973" 2>&1 | grep -v "^\[" || true
+
           NDK_PATH="$ANDROID_HOME/ndk/27.0.12077973"
+          if [ ! -d "$NDK_PATH" ]; then
+            echo "NDK 安装失败，尝试列出可用版本："
+            sdkmanager --list | grep -i "ndk;" | head -20 || true
+            exit 1
+          fi
+          echo "NDK 就绪: $NDK_PATH"
+
           echo "NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> $GITHUB_ENV
           echo "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
 
       - name: 安装依赖
