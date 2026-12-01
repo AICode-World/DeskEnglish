@@ -16,6 +16,8 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 移动端不会追加任何插件，此时无需 mut（避免 unused_mut 警告）
+    #[cfg_attr(mobile, allow(unused_mut))]
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_sql::Builder::default().build())
         // 进程重启（更新后 relaunch 用）：两端都可用
@@ -54,6 +56,10 @@ pub fn run() {
                     }
                 });
             }
+
+            // 移动端不使用 app 参数，显式忽略避免 unused_variables
+            #[cfg(mobile)]
+            let _ = app;
 
             // 桌面端：系统托盘 + 全局快捷键（移动端无此概念）
             #[cfg(desktop)]

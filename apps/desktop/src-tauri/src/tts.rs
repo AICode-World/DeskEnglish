@@ -7,7 +7,8 @@
  * 说明：这是占位实现，生产建议接入云端合成 + 本地缓存（见技术文档 7.4）
  */
 
-/// 跨平台朗读文本（同步执行，不阻塞 UI 因为运行在 Tauri 命令线程池）
+/// 桌面端朗读文本（同步执行，不阻塞 UI 因为运行在 Tauri 命令线程池）
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub fn speak(text: &str) -> Result<(), String> {
     // 防止注入：拒绝包含特殊字符的文本（单词场景一般只有字母/音标）
     let sanitized: String = text
@@ -18,8 +19,6 @@ pub fn speak(text: &str) -> Result<(), String> {
         return Err("空文本".into());
     }
 
-    // Command 只在桌面三端使用；移动端不导入，避免 unused import 警告
-    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     {
         use std::process::Command;
 
@@ -69,12 +68,19 @@ pub fn speak(text: &str) -> Result<(), String> {
         let _ = &sanitized;
     }
 
-    // 移动端：没有可用的系统命令，交给前端用 Web Speech API 发音
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let _ = &sanitized;
-        return Err("当前平台请使用内置语音合成".into());
-    }
-
     Ok(())
+}
+
+/// 移动端：没有可用的系统命令，交给前端用 Web Speech API 发音
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn speak(text: &str) -> Result<(), String> {
+    let sanitized: String = text
+        .chars()
+        .filter(|c| c.is_alphanumeric() || " .'-ˈˌː()[]".contains(*c))
+        .collect();
+    if sanitized.trim().is_empty() {
+        return Err("空文本".into());
+    }
+    // 移动端由前端 Web Speech API 处理，这里不视为错误但也不执行
+    Err("当前平台请使用内置语音合成".into())
 }

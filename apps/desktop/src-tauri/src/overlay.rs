@@ -13,8 +13,10 @@
 use std::sync::Mutex;
 
 /// 可交互矩形（逻辑坐标，由前端上报）
-/// 该类型在两端都需要：前端无条件调用 set_hit_regions
+/// 该类型在两端都需要：前端无条件调用 set_hit_regions。
+/// 移动端只接收不读取（无穿透逻辑），故允许 dead_code。
 #[derive(Clone, Debug, serde::Deserialize)]
+#[cfg_attr(mobile, allow(dead_code))]
 pub struct HitRegion {
     pub x: i32,
     pub y: i32,
@@ -146,7 +148,9 @@ pub use desktop_impl::{apply_clickthrough, init_pet_window, spawn_hit_test_loop}
 mod mobile_impl {
     use tauri::WebviewWindow;
 
-    /// 移动端没有桌面浮窗，无需初始化
+    /// 移动端没有桌面浮窗，无需初始化。
+    /// 函数保留是为了与桌面端接口一致（commands.rs 的无条件引用）。
+    #[allow(dead_code)]
     pub fn init_pet_window(_window: &WebviewWindow) -> Result<(), Box<dyn std::error::Error>> {
         Ok(())
     }
@@ -163,5 +167,10 @@ mod mobile_impl {
     pub fn spawn_hit_test_loop(_window: WebviewWindow) {}
 }
 
+// init_pet_window 只在桌面端 setup 中调用，移动端未被使用，
+// 因此单独用 allow 抑制，不能影响其他两个函数。
 #[cfg(mobile)]
-pub use mobile_impl::{apply_clickthrough, init_pet_window, spawn_hit_test_loop};
+#[allow(unused_imports)]
+pub use mobile_impl::init_pet_window;
+#[cfg(mobile)]
+pub use mobile_impl::{apply_clickthrough, spawn_hit_test_loop};
