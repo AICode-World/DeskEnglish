@@ -2,14 +2,14 @@
  * 内置词库初始化
  *
  * 背景：tauri-plugin-sql 的 Database.load('sqlite:words.db') 只在 app_config_dir
- * 新建/打开空库，不会自动导入 bundle 里的 resources/*.db。结果就是首次启动
+ * 新建/打开空库，不会自动导入 bundle 里的词库文件。结果就是首次启动
  * 查 english_study_words 报 no such table，UI 显示 0/0「本轮完成」。
  *
  * 策略：启动时检查运行时库有没有词库表，没有就把所有内置词库「合并」进去。
  * 绝不覆盖目标库——用户在 review_events 里的复习记录必须保留。
  *
- * 多词库：scripts/build_wordbanks.py 会产出 cet4_full.db / cet6.db / ielts.db ...
- * 每个文件都是一份独立的 SQLite 词库，这里全部 ATTACH 后 UNION 进同一个表，
+ * 多词库：scripts/build_from_ecdict.py 会产出 cet4_full.db / cet6.db / ielts.db 等
+ * 每个文件都是一份独立的 SQLite 词库，这里全部 ATTACH 后合并进同一个表，
  * 用 book_tag 区分来源，前端据此切换词库。
  */
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
