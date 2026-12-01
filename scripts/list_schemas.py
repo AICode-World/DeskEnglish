@@ -1,4 +1,7 @@
 """列出所有词库文件的表与列，找出结构异常（缺 phonetic 之类的旧文件）。"""
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import glob
 import os
 import sqlite3

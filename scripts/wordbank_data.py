@@ -5,6 +5,7 @@
 每条形如 (word, phonetic, definition, example)。
 """
 
+
 # 托福词汇（学术场景高频）
 TOEFL = [
     ("accumulate", "/əˈkjuːmjəleɪt/", "v. 积累；积聚", "Sediments accumulate over time."),

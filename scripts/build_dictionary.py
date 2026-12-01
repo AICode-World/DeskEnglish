@@ -20,6 +20,9 @@
 用法：
   python scripts/build_dictionary.py --diag <diagnoseData0.tsv> --hygien <medicalHygienDict.txt>
 """
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import argparse
 import csv
 import os

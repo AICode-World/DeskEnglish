@@ -3,6 +3,9 @@
 用法：python scripts/analyze_ecdict.py <ecdict.csv>
 只读，不修改源文件。
 """
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import csv
 import os
 import sys

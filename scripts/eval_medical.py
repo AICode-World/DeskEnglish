@@ -1,4 +1,7 @@
 """评估医学 TSV 数据能筛出多少「适合背单词」的单单词条。"""
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import csv
 import re
 import sys

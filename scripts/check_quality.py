@@ -1,4 +1,7 @@
 """真实词库质量检查：音标缺失率、释义异常、词库内部重复。"""
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import glob
 import os
 import sqlite3

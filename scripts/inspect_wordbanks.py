@@ -1,4 +1,7 @@
 """检查词库文件真实内容（只读，用于验证构建产物）"""
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import sqlite3
 import glob
 import os

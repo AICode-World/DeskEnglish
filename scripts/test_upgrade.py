@@ -7,6 +7,9 @@
     3. 已下线的旧词库标签被清理
     4. 再次启动（版本相同）不会重复导入
 """
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import os
 import sqlite3
 import sys

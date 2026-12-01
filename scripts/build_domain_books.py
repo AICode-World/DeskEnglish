@@ -12,6 +12,9 @@ ECDICT 没有专业领域标签，因此采用「领域词表 × ECDICT 词条�
 
 用法：python scripts/build_domain_books.py --ecdict path/to/ecdict.csv
 """
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import argparse
 import csv
 import os

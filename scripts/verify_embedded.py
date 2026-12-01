@@ -7,6 +7,9 @@
 
 只读检查，不修改任何文件。
 """
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import glob
 import os
 import sys

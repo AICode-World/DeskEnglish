@@ -38,6 +38,10 @@ env:
   CARGO_TERM_COLOR: always
   # 让 Rust 编译更快、更好定位链接错误
   RUST_BACKTRACE: 1
+  # Windows runner 的 Python 默认用 cp1252 输出，脚本打印中文会 UnicodeEncodeError。
+  # 脚本内部已有 console_utf8 兜底，这里再加一层进程级保险。
+  PYTHONIOENCODING: utf-8
+  PYTHONUTF8: '1'
 
 jobs:
   # ───────────────────────────────────────────────

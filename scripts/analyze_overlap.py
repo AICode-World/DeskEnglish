@@ -4,6 +4,9 @@
 1. cet4 是否包含 gk/zk 的单词？（通常四级词表含高中词）
 2. 小学词表没有 tag，如何构造？（用 frq/bnc 词频 + 基础词表交叉）
 """
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import csv
 import os
 import sys

@@ -5,6 +5,9 @@
   A) sqlite3 默认隔离级别（BEGIN 隐式开启）下直接 DETACH
   B) 每次 INSERT 后显式 commit 再 DETACH
 """
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import glob
 import os
 import sqlite3

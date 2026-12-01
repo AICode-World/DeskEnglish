@@ -1,4 +1,7 @@
 """校验文档内部链接是否有效（Markdown 相对路径）。"""
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import os
 import re
 import sys

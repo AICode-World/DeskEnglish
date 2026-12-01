@@ -10,6 +10,9 @@
   3. 专业词典术语可检索
   4. 排序符合预期（完全匹配优先，再按长度）
 """
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import glob
 import os
 import sqlite3

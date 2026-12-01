@@ -6,6 +6,9 @@
 
 正确做法：action 不再指定 version，由 action 自动读取 package.json 的 packageManager。
 """
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import os
 import re
 import sys

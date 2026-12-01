@@ -1,4 +1,7 @@
 """检查 ECDICT 词频字段语义，用于构造小学词表。"""
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import csv
 import sys
 

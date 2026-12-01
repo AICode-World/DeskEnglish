@@ -7,6 +7,9 @@
 
 结论用于回答：搜索是否只在选中专业词典时可用。
 """
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import os
 import sqlite3
 import sys

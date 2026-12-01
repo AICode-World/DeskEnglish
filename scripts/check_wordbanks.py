@@ -8,6 +8,9 @@
 
 任一处不一致即失败（exit 1）。只读检查。
 """
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import json
 import os
 import re

@@ -1,4 +1,7 @@
 """把 Tauri updater 公钥写入 tauri.conf.json（幂等，可重复执行）"""
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import json
 import os
 import sys

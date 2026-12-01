@@ -16,6 +16,9 @@
 用法：
   python scripts/build_from_ecdict.py --ecdict path/to/ecdict.csv
 """
+# 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
+import console_utf8  # noqa: F401
+
 import argparse
 import csv
 import os
