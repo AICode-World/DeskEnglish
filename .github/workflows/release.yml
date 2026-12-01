@@ -130,6 +130,32 @@ jobs:
       - name: 校验词库
         run: python scripts/check_wordbanks.py
 
+      # 诊断签名密钥是否注入（只输出长度，绝不输出内容）
+      - name: 检查签名密钥
+        shell: pwsh
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          PWD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:KEY)) {
+            Write-Host "::error title=签名密钥缺失::TAURI_SIGNING_PRIVATE_KEY 为空。"
+            Write-Host "请检查：Repository secrets 中名称是否完全一致（区分大小写）"
+            Write-Host "      是否误建在 Environment secrets（workflow 未指定 environment 时读不到）"
+            exit 1
+          }
+          $k = $env:KEY.Trim()
+          Write-Host "TAURI_SIGNING_PRIVATE_KEY 长度: $($k.Length) 字符"
+          Write-Host "  期望约 348 字符；若明显偏短说明复制被截断"
+          if ($k.Length -lt 200) {
+            Write-Host "::error title=密钥内容疑似不完整::长度仅 $($k.Length)，应为约 348"
+            exit 1
+          }
+          if ([string]::IsNullOrEmpty($env:PWD)) {
+            Write-Host "::warning title=密钥密码为空::TAURI_SIGNING_PRIVATE_KEY_PASSWORD 未设置，若密钥无密码可忽略"
+          } else {
+            Write-Host "TAURI_SIGNING_PRIVATE_KEY_PASSWORD 已设置（长度 $($env:PWD.Length)）"
+          }
+
       - name: 构建 Tauri 应用
         run: pnpm --filter @desk-english/desktop tauri build --target ${{ matrix.target }} ${{ matrix.args }}
         env:
@@ -172,8 +198,17 @@ jobs:
           $hasUpdater = @($files | Where-Object { $_.Name -like '*.zip' }).Count -gt 0
           $hasSig = @($files | Where-Object { $_.Name -like '*.sig' }).Count -gt 0
           Write-Host "更新包: $hasUpdater / 签名: $hasSig"
+
           if (-not $hasUpdater -or -not $hasSig) {
-            Write-Warning "缺少更新包或签名，自动更新将不可用（请检查 TAURI_SIGNING_PRIVATE_KEY）"
+            Write-Host "::error title=未生成更新包::缺少 .nsis.zip 或 .sig。"
+            Write-Host "上游「检查签名密钥」步骤应已报告原因："
+            Write-Host "  - Secret 名称不一致（区分大小写）"
+            Write-Host "  - Secret 建在 Environment 下但 workflow 未指定 environment"
+            Write-Host "  - 私钥内容被截断（应约 348 字符）"
+            Write-Host "bundle 目录实际内容："
+            Get-ChildItem -Path $bundle -Recurse -File |
+              Select-Object -First 20 FullName, Length | Format-Table -AutoSize
+            exit 1
           }
 
       - uses: actions/upload-artifact@v5
