@@ -1,5 +1,5 @@
 /* ============================================================
-   DeskEnglish 浮窗样式系统
+   桌面词点 浮窗样式系统
    设计原则：单词是唯一视觉焦点；按钮分主次；信息层级清晰；
    常驻桌面要"安静"，不抢注意力。
    ============================================================ */
@@ -107,6 +107,36 @@ html, body, #app {
   cursor: pointer;
 }
 .icon-btn-mini:hover { color: var(--ink-2); background: #f3f4f6; }
+
+/* 计数 + 上/下翻页：翻页只改浏览位置，不写评分 */
+.counter-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.nav-btn {
+  -webkit-app-region: no-drag;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-4);
+  cursor: pointer;
+  padding: 0;
+  transition: color 0.15s, background 0.15s;
+}
+.nav-btn:hover:not(:disabled) {
+  color: var(--brand-text);
+  background: var(--brand-soft);
+}
+.nav-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
 .drag-handle .counter {
   font-size: 11px;
   font-weight: 500;
@@ -704,4 +734,158 @@ html, body, #app {
   margin: 0 0 10px;
   font-size: 12px;
   color: var(--ink-3);
+}
+
+/* ===== 通用控件：设置窗口与浮窗共用，样式集中在全局，避免两处各写一份 ===== */
+
+.account-chip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  background: white;
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+
+.avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: #4f46e5;
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 18px;
+}
+
+.info .name {
+  font-weight: 600;
+  color: #1f2937;
+}
+
+.info .desc {
+  font-size: 13px;
+  color: #6b7280;
+}
+
+.auth-switch {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  font-size: 14px;
+  color: #6b7280;
+}
+
+.auth-switch button {
+  background: none;
+  border: none;
+  color: #4f46e5;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.field {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  margin-bottom: 12px;
+  font-size: 14px;
+}
+
+.code-row {
+  display: flex;
+  gap: 8px;
+}
+
+.code-row .field {
+  flex: 1;
+  margin-bottom: 0;
+}
+
+.code-btn {
+  padding: 10px 16px;
+  background: #4f46e5;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.code-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.primary-btn {
+  width: 100%;
+  padding: 12px;
+  background: #4f46e5;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  margin-top: 12px;
+  transition: background 0.2s;
+}
+
+.primary-btn:hover {
+  background: #4338ca;
+}
+
+.ghost-btn {
+  width: 100%;
+  padding: 10px;
+  background: transparent;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  font-size: 14px;
+  cursor: pointer;
+  margin-top: 8px;
+  transition: all 0.2s;
+}
+
+.ghost-btn:hover {
+  background: #f3f4f6;
+  border-color: #9ca3af;
+}
+
+.mode-link {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  background: none;
+  border: none;
+  color: #4f46e5;
+  font-size: 13px;
+  cursor: pointer;
+  margin-top: 8px;
+}
+
+.overlay-note {
+  margin-top: 12px;
+  padding: 10px;
+  background: #eff6ff;
+  border-left: 3px solid #3b82f6;
+  font-size: 13px;
+  color: #1e40af;
+  border-radius: 4px;
+}
+
+.overlay-status {
+  margin-top: 12px;
+  padding: 10px;
+  background: #fef3c7;
+  border-left: 3px solid #f59e0b;
+  font-size: 13px;
+  color: #92400e;
+  border-radius: 4px;
 }

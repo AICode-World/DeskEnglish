@@ -1,0 +1,115 @@
+/**
+ * AI 配置：用户自带的模型密钥。
+ *
+ * 只存本机 settings 表，不上传服务端、不参与同步。
+ * 这样即便用户不连我们的服务端，也能自己配置钥匙用 AI 释义。
+ */
+import { getSetting, setSetting } from './db';
+
+/** 服务商：server 表示「用服务端统一提供的额度」，其余为用户自带密钥 */
+export type AiProviderId = 'server' | 'deepseek' | 'qwen' | 'anthropic' | 'custom';
+
+/** 直连服务商（不含 server） */
+export type AiDirectProviderId = Exclude<AiProviderId, 'server'>;
+
+export interface AiProviderPreset {
+  id: AiDirectProviderId;
+  label: string;
+  /** 协议：Anthropic 的 messages 与 OpenAI 的 chat/completions 不兼容，需分开处理 */
+  protocol: 'openai' | 'anthropic';
+  /** 默认接口地址（不含末尾 /chat/completions 或 /messages） */
+  baseUrl: string;
+  /** 默认模型名，允许用户改（厂商更名频繁，写死在代码里迟早失效） */
+  model: string;
+  /** 申请密钥的官方页面 */
+  keyUrl: string;
+  /** 一句话说明，避免用户选错 */
+  hint: string;
+}
+
+export const AI_PROVIDERS: AiProviderPreset[] = [
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    protocol: 'openai',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+    keyUrl: 'https://platform.deepseek.com/api_keys',
+    hint: '便宜、中文好，注册后在「API keys」页创建',
+  },
+  {
+    id: 'qwen',
+    label: '通义千问',
+    protocol: 'openai',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus',
+    keyUrl: 'https://bailian.console.aliyun.com/',
+    hint: '阿里云百炼，兼容 OpenAI 格式，需先开通服务',
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic Claude',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com/v1',
+    model: 'claude-3-5-haiku-latest',
+    keyUrl: 'https://console.anthropic.com/settings/keys',
+    hint: '接口格式与 OpenAI 不同，已单独适配',
+  },
+  {
+    id: 'custom',
+    label: '自定义（OpenAI 兼容）',
+    protocol: 'openai',
+    baseUrl: '',
+    model: '',
+    keyUrl: '',
+    hint: 'Kimi、智谱、本地 Ollama 等，填兼容 OpenAI 的地址即可',
+  },
+];
+
+/** 取预设；未知 id 回退到 DeepSeek，避免脏数据把界面搞崩 */
+export function getPreset(id: AiDirectProviderId): AiProviderPreset {
+  return AI_PROVIDERS.find((p) => p.id === id) ?? AI_PROVIDERS[0];
+}
+
+export interface AiLocalConfig {
+  provider: AiDirectProviderId;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  protocol: 'openai' | 'anthropic';
+}
+
+/** 存储键：带 local 前缀，明确区分于需要同步的业务设置 */
+const STORAGE_KEY = 'local.ai_config';
+
+/** 读取本机配置；缺失或损坏一律当作未配置 */
+export async function loadAiConfig(): Promise<AiLocalConfig | null> {
+  const raw = await getSetting(STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AiLocalConfig>;
+    if (!parsed.apiKey?.trim() || !parsed.baseUrl?.trim() || !parsed.model?.trim()) return null;
+    return {
+      provider: parsed.provider ?? 'custom',
+      apiKey: parsed.apiKey.trim(),
+      baseUrl: parsed.baseUrl.trim(),
+      model: parsed.model.trim(),
+      protocol: parsed.protocol ?? 'openai',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAiConfig(config: AiLocalConfig): Promise<void> {
+  await setSetting(STORAGE_KEY, JSON.stringify(config));
+}
+
+export async function clearAiConfig(): Promise<void> {
+  await setSetting(STORAGE_KEY, '');
+}
+
+/** 去掉末尾斜杠，避免拼出 //chat/completions */
+export function joinUrl(baseUrl: string, path: string): string {
+  return `${baseUrl.replace(/\/+$/, '')}${path}`;
+}

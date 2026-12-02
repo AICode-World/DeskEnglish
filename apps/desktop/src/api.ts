@@ -5,13 +5,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AuthResponse,
+  FeedbackInput,
   LoginInput,
   RegisterInput,
   SendCodeInput,
 } from '@desk-english/shared/contracts';
 import type { SyncRequest, SyncResponse } from '@desk-english/shared/sync';
 
-const DEFAULT_API_BASE = import.meta.env.VITE_API_BASE ?? 'http://localhost:8787';
+const DEFAULT_API_BASE = import.meta.env.VITE_API_BASE ?? 'https://deskenglish.com';
 
 /**
  * 服务端地址（可在设置里改，供自建服务端的用户使用）。
@@ -24,18 +25,32 @@ export function getApiBase(): string {
   return apiBase;
 }
 
-/** 修改服务端地址（去掉尾部斜杠；空值回落到默认地址） */
+/**
+ * 修改服务端地址（空值回落到默认地址）。
+ * 用户常直接粘 `deskenglish.com` 或带尾部斜杠的地址，
+ * 不补协议会变成相对路径（打到自己身上），所以这里统一规范化。
+ */
 export function setApiBase(url: string): string {
-  const trimmed = url.trim().replace(/\/+$/, '');
-  apiBase = trimmed || DEFAULT_API_BASE;
+  let next = url.trim().replace(/\/+$/, '');
+  if (next && !/^https?:\/\//i.test(next)) next = `https://${next}`;
+  apiBase = next || DEFAULT_API_BASE;
   return apiBase;
 }
 
-/** 探测服务端是否在线（设置页「检测服务」用） */
+/**
+ * 探测服务端是否在线（设置页「检测服务」用）。
+ * 不能只看 res.ok：如果地址填成了官网静态站，SPA 兜底常把 /health 返回 200 + HTML，
+ * 那样会误报「服务端在线」。所以这里要求真的返回本服务的健康检查 JSON。
+ */
 export async function pingServer(): Promise<boolean> {
   try {
-    const res = await fetch(`${apiBase}/health`, { method: 'GET' });
-    return res.ok;
+    const res = await fetch(`${apiBase}/health`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { status?: unknown; service?: unknown };
+    return data?.status === 'ok';
   } catch {
     return false;
   }
@@ -64,10 +79,7 @@ async function toAiError(response: Response): Promise<AiError> {
     return new AiError('unauthorized', '登录后才能使用 AI 释义');
   }
   if (serverError === 'AI_NOT_CONFIGURED') {
-    return new AiError(
-      'not-configured',
-      'AI 释义未启用：服务端还没有配置模型密钥（DEEPSEEK_API_KEY）'
-    );
+    return new AiError('not-configured', '还没配置 AI：可登录使用服务端额度，或在设置里填自己的模型密钥');
   }
   if (serverError === 'QUOTA_EXCEEDED' || response.status === 429) {
     return new AiError('quota', body.message ?? '今日 AI 释义额度已用完，明天再试');
@@ -86,7 +98,7 @@ export function setTokens(access: string, refresh: string, userId: string): void
   refreshToken = refresh;
   currentUserId = userId;
   invoke('save_tokens', { accessToken: access, refreshToken: refresh, userId }).catch((err) => {
-    console.warn('[DeskEnglish] 凭据持久化失败:', err);
+    console.warn('[桌面词点] 凭据持久化失败:', err);
   });
 }
 
@@ -105,20 +117,16 @@ export async function restoreTokens(): Promise<string | null> {
       return stored.userId;
     }
   } catch (err) {
-    console.warn('[DeskEnglish] 读取凭据失败:', err);
+    console.warn('[桌面词点] 读取凭据失败:', err);
   }
   return null;
 }
 
-/** 已恢复的用户标识（供 UI 注入同步引擎） */
-export function getRestoredUserId(): string | null {
-  return currentUserId;
-}
-
-/** 清除 token */
+/** 清除 token 与用户标识，避免退出后仍带着旧身份刷新或持久化 */
 export function clearTokens(): void {
   accessToken = null;
   refreshToken = null;
+  currentUserId = null;
   invoke('clear_tokens').catch(() => {});
 }
 
@@ -146,7 +154,8 @@ async function request<T>(path: string, options: RequestInit = {}, retry = true)
 
 /** 刷新 access token */
 async function doRefresh(): Promise<boolean> {
-  if (!refreshToken) return false;
+  if (!refreshToken || !currentUserId) return false;
+  const userId = currentUserId;
   try {
     const res = await fetch(`${apiBase}/api/auth/refresh`, {
       method: 'POST',
@@ -155,7 +164,9 @@ async function doRefresh(): Promise<boolean> {
     });
     if (!res.ok) return false;
     const data = (await res.json()) as Pick<AuthResponse, 'accessToken' | 'refreshToken'>;
-    setTokens(data.accessToken, data.refreshToken, currentUserId ?? '');
+    // 请求期间用户可能已退出或切换账号，此时不能再把旧身份写回存储
+    if (currentUserId !== userId) return false;
+    setTokens(data.accessToken, data.refreshToken, userId);
     return true;
   } catch {
     return false;
@@ -192,6 +203,16 @@ export async function sync(req: SyncRequest): Promise<SyncResponse> {
   return request<SyncResponse>('/api/sync', { method: 'POST', body: JSON.stringify(req) });
 }
 
+/** ============ 意见反馈 ============ */
+
+/** 匿名可提交；已登录时 request 自动带 Bearer，服务端据此关联用户 */
+export async function submitFeedback(input: FeedbackInput): Promise<{ ok: true }> {
+  return request<{ ok: true }>('/api/feedback', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
 /** ============ AI 流式接口 ============ */
 
 /** SSE 流式 AI 释义，通过 onDelta 逐块回调；失败时抛出结构化的 AiError */
@@ -212,7 +233,7 @@ export async function aiExplainStream(
     });
   } catch {
     // fetch 直接抛错 = 根本没连上服务端（服务没启动、地址写错、断网）
-    throw new AiError('network', `连不上服务端 ${apiBase}`);
+    throw new AiError('network', '网络不太通畅，请稍后再试');
   }
 
   if (!response.ok) throw await toAiError(response);

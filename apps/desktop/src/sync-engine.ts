@@ -19,13 +19,11 @@ export function setCurrentUser(userId: string | null): void {
   currentUserId = userId;
 }
 
-export function getCurrentUser(): string | null {
-  return currentUserId;
-}
-
 /** 执行一次同步，返回本次同步的事件数与状态变更数 */
 export async function runSync(): Promise<{ accepted: number; changed: number }> {
-  if (!currentUserId) return { accepted: 0, changed: 0 };
+  // 同步过程多次 await，期间用户可能退出登录，这里固定本次使用的身份
+  const userId = currentUserId;
+  if (!userId) return { accepted: 0, changed: 0 };
 
   const meta = await getSyncMeta();
   const events = await listUnsyncedEvents();
@@ -49,7 +47,7 @@ export async function runSync(): Promise<{ accepted: number; changed: number }> 
 
   // 下发的词状态全量覆盖本地对应记录
   await upsertWordStates(
-    currentUserId,
+    userId,
     response.stateChanges.map((s) => ({
       wordId: s.wordId,
       stability: s.stability,

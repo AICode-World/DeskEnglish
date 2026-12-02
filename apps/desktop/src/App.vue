@@ -22,9 +22,6 @@ import {
   login,
   register,
   sendCode,
-  aiExplainStream,
-  AiError,
-  type AiErrorCode,
   getApiBase,
   setApiBase,
   pingServer,
@@ -37,13 +34,14 @@ import {
   nextEventId,
   startAutoSync,
 } from './sync-engine';
+import { VERIFY_CODE_ENABLED } from '@desk-english/shared/contracts';
+import { AI_PROVIDERS, getPreset } from './ai-config';
+import { useAiExplain } from './composables/useAiExplain';
+import { useUpdater } from './composables/useUpdater';
+import AuthPanel, { type LoginPayload } from './components/AuthPanel.vue';
+import GradeBar from './components/GradeBar.vue';
 import SearchPanel from './SearchPanel.vue';
-import {
-  currentVersion,
-  checkForUpdate,
-  downloadAndInstall,
-  type UpdateStatus,
-} from './updater';
+import { currentVersion } from './updater';
 import { getDictionaryCount, getSeedVersion, getTotalWordCount } from './db';
 
 /** ============ 学习数据 ============ */
@@ -111,45 +109,14 @@ const appVersion = ref('');
 const seedVersion = ref(0);
 const totalWords = ref(0);
 const dictCount = ref(0);
-const updateStatus = ref<UpdateStatus>({ kind: 'idle' });
 
-/** 把更新状态转成一句人话 */
-const updateMessage = computed(() => {
-  const s = updateStatus.value;
-  switch (s.kind) {
-    case 'uptodate':
-      return `已是最新版本（${s.version}）`;
-    case 'available':
-      return `发现新版本 ${s.version}${s.notes ? '：' + s.notes.slice(0, 120) : ''}`;
-    case 'ready':
-      return `更新 ${s.version} 已安装，正在重启…`;
-    case 'error':
-      return s.message;
-    case 'unavailable':
-      return s.message;
-    default:
-      return '';
-  }
-});
-
-const updateMessageType = computed(() => {
-  const k = updateStatus.value.kind;
-  if (k === 'error') return 'error';
-  if (k === 'uptodate' || k === 'ready') return 'ok';
-  return 'info';
-});
-
-async function doCheckUpdate(): Promise<void> {
-  await checkForUpdate((s) => {
-    updateStatus.value = s;
-  });
-}
-
-async function doInstallUpdate(): Promise<void> {
-  await downloadAndInstall((s) => {
-    updateStatus.value = s;
-  });
-}
+const {
+  updateStatus,
+  updateMessage,
+  updateMessageType,
+  checkUpdate: doCheckUpdate,
+  installUpdate: doInstallUpdate,
+} = useUpdater();
 
 /**
  * 窗口角色：pet=置顶浮窗（可穿透/可拖拽），main=设置窗口（普通窗口，禁止穿透）。
@@ -171,18 +138,57 @@ const isSettingsWindow = isMobile || appWindow.label === 'main';
 
 /** ============ UI 状态 ============ */
 const showDefinition = ref(false);
-const aiText = ref('');
-const aiLoading = ref(false);
-/**
- * AI 释义失败信息：带 code 是为了给出可执行的下一步
- * （未登录→去登录，服务端没配密钥→去配置，连不上→重试），
- * 而不是把 `TypeError: Failed to fetch` 直接甩给用户。
- */
-const aiError = ref<{ code: AiErrorCode; message: string } | null>(null);
 
 /** 服务端地址（设置页可改，供自建服务端的用户使用） */
 const apiBaseDraft = ref('');
 const serverCheck = ref<'idle' | 'checking' | 'ok' | 'fail'>('idle');
+
+/**
+ * AI 释义的取词、分流与表单都收在组合式函数里。
+ * 主界面只提供「当前是什么词」和「状态栏怎么提示」两个回调，
+ * 不反过来被 AI 模块读写自己的状态。
+ */
+const {
+  aiText,
+  aiLoading,
+  aiError,
+  aiConfig,
+  aiDraftProvider,
+  aiDraftKey,
+  aiDraftBase,
+  aiDraftModel,
+  aiShowKey,
+  aiDraftPreset,
+  loadSavedConfig,
+  onAiProviderChange,
+  saveAiForm,
+  removeAiForm,
+  openProviderKeyPage,
+  askAi,
+} = useAiExplain({
+  currentWord: () => current.value?.word ?? null,
+  isLoggedIn: () => Boolean(loginUserId.value),
+  openPanel: async () => {
+    if (showDefinition.value) return;
+    showDefinition.value = true;
+    await nextTick();
+    await reportHitRegions();
+  },
+  notify: (patch) => {
+    if (patch.message !== undefined) status.value = patch.message;
+    if (patch.warn !== undefined) statusWarn.value = patch.warn;
+    if (patch.detail !== undefined) statusDetail.value = patch.detail;
+  },
+});
+
+/** AI 可用状态：把内部检测结果翻译成用户能直接看懂的一句话 */
+const aiStateText = computed(() => {
+  if (aiConfig.value) return `本机密钥 · ${getPreset(aiConfig.value.provider).label}`;
+  if (!loginUserId.value) return '未配置：登录可用，或填自己的密钥';
+  if (serverCheck.value === 'checking') return '正在检测…';
+  if (serverCheck.value === 'fail') return '暂时连不上，稍后再试';
+  return '已就绪（服务端额度）';
+});
 
 /** 浮窗置顶：默认开；关掉后卡片不再压住其他程序窗口 */
 const pinned = ref(true);
@@ -192,31 +198,22 @@ const status = ref('准备中…');
 const statusWarn = ref(false);
 const statusDetail = ref('');
 
-/** 设置/登录表单状态 */
-const loginMode = ref<'password' | 'code'>('password');
-const loginTarget = ref('');
-const loginPassword = ref('');
-const loginCode = ref('');
+/** 验证码通道是否开放（服务商申请中时为 false，界面上不出现验证码入口） */
+const codeLoginEnabled = VERIFY_CODE_ENABLED;
+
+/** 账号状态：表单输入由 AuthPanel 自己持有，这里只保留与登录态相关的部分 */
 const codeSending = ref(false);
 const codeCooldown = ref(0);
 const loginUserId = ref<string | null>(null);
 const accountLabel = ref('');
-const isRegistering = ref(false);
-
-/** 登录表单的第二个输入框：验证码 / 密码共用一个绑定值 */
-const credentialValue = computed({
-  get: () => (loginMode.value === 'code' ? loginCode.value : loginPassword.value),
-  set: (v: string) => {
-    if (loginMode.value === 'code') loginCode.value = v;
-    else loginPassword.value = v;
-  },
-});
 
 /** 托盘事件解绑函数 */
 let unlisteners: UnlistenFn[] = [];
 let codeTimer: number | undefined;
 /** 命中矩形低频重报定时器（仅浮窗） */
 let hitTimer: number | undefined;
+/** 后台自动同步的停止函数，卸载时必须调用，否则定时器会一直留在后台 */
+let stopAutoSync: (() => void) | undefined;
 
 /** 进度：已评分 / 本轮总数 */
 const progress = computed(() =>
@@ -233,6 +230,9 @@ onMounted(async () => {
     const savedApiBase = await getSetting('api_base');
     if (savedApiBase) setApiBase(savedApiBase);
     apiBaseDraft.value = getApiBase();
+
+    // 恢复本机 AI 配置：自带密钥时连登录都不需要，所以放在登录恢复之前
+    await loadSavedConfig();
 
     // 加载可用词库：按学习难度排序，界面顺序不随 SQL 返回顺序变化
     availableBooks.value = sortBooks(await listBookTags());
@@ -286,9 +286,7 @@ onMounted(async () => {
     if (isSettingsWindow) {
       // 后台静默检查更新：只在设置窗口做，且不打扰用户学习。
       // 失败静默忽略（未配置 pubkey、离线等都属于正常情况）。
-      void checkForUpdate((s) => {
-        updateStatus.value = s;
-      }).catch(() => {});
+      void doCheckUpdate().catch(() => {});
       return;
     }
 
@@ -319,7 +317,7 @@ onMounted(async () => {
     // 释义展开、AI 文本流式增长都会改变卡片范围，低频重报保证命中矩形不过期
     hitTimer = window.setInterval(() => void reportHitRegions(), 800);
 
-    startAutoSync();
+    stopAutoSync = startAutoSync();
   } catch (err) {
     // 显示真实原因，避免用「请重启」掩盖可诊断的问题
     status.value = '初始化失败';
@@ -335,6 +333,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown);
   if (codeTimer) window.clearInterval(codeTimer);
   if (hitTimer) window.clearInterval(hitTimer);
+  stopAutoSync?.();
+  stopAutoSync = undefined;
 });
 
 /**
@@ -549,44 +549,6 @@ async function speak(): Promise<void> {
   }
 }
 
-/** AI 释义（流式） */
-async function askAi(): Promise<void> {
-  if (!current.value || aiLoading.value) return;
-  aiError.value = null;
-  aiText.value = '';
-
-  // AI 结果渲染在释义面板里：未展开时先展开，否则点了像没反应
-  if (!showDefinition.value) {
-    showDefinition.value = true;
-    await nextTick();
-    await reportHitRegions();
-  }
-
-  // AI 释义由服务端代理，未登录必然 401：先拦下来，直接给出「去登录」
-  if (!loginUserId.value) {
-    aiError.value = { code: 'unauthorized', message: 'AI 释义需要登录后才能使用' };
-    return;
-  }
-
-  aiLoading.value = true;
-  try {
-    await aiExplainStream(
-      current.value.word,
-      (text) => (aiText.value += text),
-      () => (aiLoading.value = false)
-    );
-  } catch (err) {
-    aiLoading.value = false;
-    const e = err instanceof AiError ? err : new AiError('unknown', String(err));
-    aiError.value = { code: e.code, message: e.message };
-    if (e.code === 'network') {
-      status.value = '连不上服务端';
-      statusWarn.value = true;
-      statusDetail.value = `请确认 ${getApiBase()} 已启动`;
-    }
-  }
-}
-
 /** 浮窗里点「去配置」：打开设置窗口的 AI 区块 */
 async function goConfigureAi(): Promise<void> {
   if (isSettingsWindow) {
@@ -596,6 +558,11 @@ async function goConfigureAi(): Promise<void> {
   await openSettingsWindow();
 }
 
+/** AI 区点「去登录」：滚到上面「账号与同步」区块 */
+async function openAccountTab(): Promise<void> {
+  document.getElementById('account-settings')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
 /** 保存服务端地址并立即生效 */
 async function saveApiBase(): Promise<void> {
   const before = getApiBase();
@@ -603,7 +570,7 @@ async function saveApiBase(): Promise<void> {
   apiBaseDraft.value = next;
   if (next !== before) await setSetting('api_base', next);
   serverCheck.value = 'idle';
-  statusDetail.value = `服务端地址已保存：${next}`;
+  statusDetail.value = '服务端地址已保存';
 }
 
 /** 检测服务端是否在线（只打 /health，不消耗 AI 配额） */
@@ -611,9 +578,7 @@ async function checkServer(): Promise<void> {
   serverCheck.value = 'checking';
   const ok = await pingServer();
   serverCheck.value = ok ? 'ok' : 'fail';
-  statusDetail.value = ok
-    ? `服务端在线：${getApiBase()}`
-    : `连不上 ${getApiBase()}，请检查地址或确认服务端已启动`;
+  statusDetail.value = ok ? '服务端连接正常' : '暂时连不上服务端，请稍后再试';
 }
 
 
@@ -663,15 +628,16 @@ function onKeydown(e: KeyboardEvent): void {
 }
 
 /** ============ 登录/注册 ============ */
-async function doSendCode(): Promise<void> {
-  if (codeSending.value || codeCooldown.value > 0 || !loginTarget.value.trim()) return;
+/** 发送验证码：目标与场景由表单传入，这里只管请求与倒计时 */
+async function doSendCode(target: string, scene: 'login' | 'register'): Promise<void> {
+  if (codeSending.value || codeCooldown.value > 0 || !target) return;
   codeSending.value = true;
   try {
-    const isEmail = loginTarget.value.includes('@');
+    const isEmail = target.includes('@');
     await sendCode({
-      target: loginTarget.value.trim(),
+      target,
       channel: isEmail ? 'email' : 'sms',
-      scene: isRegistering.value ? 'register' : 'login',
+      scene,
     });
     statusDetail.value = '验证码已发送，5 分钟内有效';
     codeCooldown.value = 60;
@@ -686,19 +652,17 @@ async function doSendCode(): Promise<void> {
   }
 }
 
-async function doLogin(): Promise<void> {
+async function doLogin(payload: LoginPayload): Promise<void> {
   try {
-    const target = loginTarget.value.trim();
+    const { target, credential, registering } = payload;
     const isEmail = target.includes('@');
     const base = {
       deviceId: (await getSyncMeta()).device_id,
       platform: 'windows' as const,
     };
     const identity = isEmail ? { email: target } : { phone: target };
-    const credential =
-      loginMode.value === 'code' ? { code: loginCode.value } : { password: loginPassword.value };
 
-    const res = isRegistering.value
+    const res = registering
       ? await register({
           ...base,
           ...identity,
@@ -715,7 +679,7 @@ async function doLogin(): Promise<void> {
     await runSync().catch(() => {});
     await loadWords();
   } catch (err) {
-    statusDetail.value = `${isRegistering.value ? '注册' : '登录'}失败：${err}`;
+    statusDetail.value = `${payload.registering ? '注册' : '登录'}失败：${err}`;
   }
 }
 
@@ -770,10 +734,21 @@ async function openSettingsWindow(): Promise<void> {
   await settings.setFocus();
 }
 
-/** 退出程序：二次确认，避免误触结束学习 */
-async function quitApp(): Promise<void> {
-  if (!window.confirm('确定要退出 DeskEnglish 吗？')) return;
-  await invoke('quit_app');
+/**
+ * 卸载：交给系统卸载程序完成（结束进程、删除文件、清注册表）。
+ * 先说明会保留什么，再二次确认——用户点「卸载」通常是真想卸载，
+ * 但也不该一点就无声消失，得让他知道学习记录的去向。
+ */
+async function uninstallApp(): Promise<void> {
+  const ok = window.confirm(
+    '确定要卸载桌面词点吗？\n\n卸载后程序文件会被删除，本地学习记录也会一并清除。'
+  );
+  if (!ok) return;
+  try {
+    await invoke('uninstall_app');
+  } catch (err) {
+    window.alert(`无法自动启动卸载程序：\n${String(err)}\n\n可到系统「设置 → 应用 → 已安装的应用」中卸载「桌面词点」。`);
+  }
 }
 
 /**
@@ -844,83 +819,123 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
       <div class="book-hint">提示：点击词库卡片即可切换，学习进度独立计算</div>
     </section>
 
-    <section class="settings-section">
+    <section id="account-settings" class="settings-section">
       <h3>账号与同步</h3>
-      <!-- 已登录 -->
-      <template v-if="loginUserId">
-        <div class="account-chip">
-          <div class="avatar">{{ accountLabel.slice(0, 1).toUpperCase() }}</div>
-          <div class="info">
-            <div class="name">{{ accountLabel }}</div>
-            <div class="desc">已登录 · 多设备同步已开启</div>
-          </div>
-        </div>
-        <button class="primary-btn" @click="doSync">立即同步</button>
-        <button class="ghost-btn" @click="doLogout">退出登录</button>
-      </template>
-      <!-- 未登录：极简表单 -->
-      <template v-else>
-        <div class="auth-switch">
-          <span>{{ isRegistering ? '还没有账号？' : '已有账号？' }}</span>
-          <button @click="isRegistering = !isRegistering">
-            {{ isRegistering ? '去登录' : '去注册' }}
-          </button>
-        </div>
-        <input v-model="loginTarget" class="field" placeholder="手机号或邮箱" autocomplete="username" />
-        <div class="code-row">
-          <input
-            v-model="credentialValue"
-            class="field"
-            :type="loginMode === 'code' ? 'text' : 'password'"
-            :placeholder="loginMode === 'code' ? '验证码' : '密码'"
-            :inputmode="loginMode === 'code' ? 'numeric' : 'text'"
-            :maxlength="loginMode === 'code' ? 6 : undefined"
-          />
-          <button v-if="loginMode === 'code'" class="code-btn" :disabled="codeSending || codeCooldown > 0 || !loginTarget.trim()" @click="doSendCode">
-            {{ codeCooldown > 0 ? `${codeCooldown}s` : '发送' }}
-          </button>
-        </div>
-        <button class="primary-btn" @click="doLogin">{{ isRegistering ? '注册并登录' : '登录' }}</button>
-        <button class="mode-link" @click="loginMode = loginMode === 'code' ? 'password' : 'code'">
-          {{ loginMode === 'code' ? '改用密码登录' : '改用验证码登录' }}
-        </button>
-        <div class="overlay-note">未登录也能背单词；登录后可用同步与 AI 释义。</div>
-      </template>
-      <div v-if="statusDetail" class="overlay-status">{{ statusDetail }}</div>
+      <AuthPanel
+        :user-id="loginUserId"
+        :account-label="accountLabel"
+        :status-detail="statusDetail"
+        :code-login-enabled="codeLoginEnabled"
+        :code-sending="codeSending"
+        :code-cooldown="codeCooldown"
+        @send-code="doSendCode"
+        @login="doLogin"
+        @logout="doLogout"
+        @sync="doSync"
+      />
     </section>
 
-    <!-- AI 释义：云服务配置入口。密钥只在服务端，这里是客户端能改的全部 -->
+    <!-- AI 释义：给用户看状态，不给用户看运维细节 -->
     <section id="ai-settings" class="settings-section">
       <h3>AI 释义</h3>
       <p class="settings-line">
-        AI 释义由服务端代理生成，模型密钥只保存在服务端，客户端不接触。
+        在单词卡上点 AI 图标，就能看到这个词的中文解释和例句。
       </p>
 
-      <label class="settings-label" for="api-base">服务端地址</label>
-      <div class="api-base-row">
-        <input
-          id="api-base"
-          v-model="apiBaseDraft"
-          class="field"
-          placeholder="http://localhost:8787"
-          spellcheck="false"
-          @keyup.enter="saveApiBase"
-        />
-        <button class="ghost-btn inline" @click="saveApiBase">保存</button>
-        <button class="ghost-btn inline" :disabled="serverCheck === 'checking'" @click="checkServer">
-          {{ serverCheck === 'checking' ? '检测中…' : '检测服务' }}
+      <div class="ai-status-row">
+        <span class="ai-status-label">当前状态</span>
+        <span class="ai-status-value" :class="{ muted: !loginUserId && !aiConfig }">{{ aiStateText }}</span>
+        <button
+          v-if="!aiConfig"
+          class="ghost-btn inline"
+          :disabled="serverCheck === 'checking'"
+          @click="checkServer"
+        >
+          {{ serverCheck === 'checking' ? '检测中…' : '重新检测' }}
         </button>
       </div>
-      <div v-if="serverCheck === 'ok'" class="ai-check ok">服务端在线</div>
-      <div v-else-if="serverCheck === 'fail'" class="ai-check fail">连不上服务端，请确认地址或先启动服务端</div>
 
-      <ul class="ai-steps">
-        <li :class="{ done: !!loginUserId }">
-          {{ loginUserId ? '已登录，AI 按账号限流' : '先在上面「账号与同步」登录：AI 接口需要登录态' }}
-        </li>
-        <li>服务端 <code>.env</code> 里填 DEEPSEEK_API_KEY，改完重启服务端</li>
-        <li>点「检测服务」确认地址连通，再回单词卡点 AI 图标</li>
-      </ul>
+      <button v-if="!loginUserId && !aiConfig" class="mode-link" @click="openAccountTab">
+        去登录以使用服务端额度
+      </button>
+
+      <!-- 自带密钥：不想登录、或想用自己的模型时走这条 -->
+      <div class="ai-config">
+        <p class="settings-line muted">
+          也可以直接填自己的模型密钥：AI 释义由你的账号直接请求厂商，不经过本项目的服务端。
+        </p>
+
+        <label class="settings-label" for="ai-provider">模型服务商</label>
+        <select id="ai-provider" v-model="aiDraftProvider" class="field" @change="onAiProviderChange">
+          <option v-for="p in AI_PROVIDERS" :key="p.id" :value="p.id">{{ p.label }}</option>
+        </select>
+        <p class="settings-line muted">{{ aiDraftPreset.hint }}</p>
+
+        <label class="settings-label" for="ai-key">API Key</label>
+        <div class="api-base-row">
+          <input
+            id="ai-key"
+            v-model="aiDraftKey"
+            class="field"
+            :type="aiShowKey ? 'text' : 'password'"
+            placeholder="粘贴厂商控制台生成的密钥"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button class="ghost-btn inline" @click="aiShowKey = !aiShowKey">
+            {{ aiShowKey ? '隐藏' : '显示' }}
+          </button>
+        </div>
+
+        <template v-if="aiDraftProvider === 'custom'">
+          <label class="settings-label" for="ai-base">接口地址</label>
+          <input
+            id="ai-base"
+            v-model="aiDraftBase"
+            class="field"
+            placeholder="https://api.example.com/v1"
+            spellcheck="false"
+          />
+        </template>
+
+        <label class="settings-label" for="ai-model">模型名</label>
+        <input
+          id="ai-model"
+          v-model="aiDraftModel"
+          class="field"
+          placeholder="如 deepseek-chat / qwen-plus"
+          spellcheck="false"
+        />
+
+        <div class="ai-config-actions">
+          <button class="primary-btn" @click="saveAiForm">保存配置</button>
+          <button v-if="aiDraftPreset.keyUrl" class="mode-link" @click="openProviderKeyPage">
+            去 {{ aiDraftPreset.label }} 申请密钥
+          </button>
+          <button v-if="aiConfig" class="mode-link" @click="removeAiForm">清除本机密钥</button>
+        </div>
+
+        <p class="settings-line muted">
+          密钥只存在本机数据库，不上传服务端，也不参与同步。
+        </p>
+      </div>
+
+      <!-- 自建服务端等少数场景才需要改地址，默认收起 -->
+      <details class="settings-advanced">
+        <summary>高级设置</summary>
+        <label class="settings-label" for="api-base">服务端地址</label>
+        <div class="api-base-row">
+          <input
+            id="api-base"
+            v-model="apiBaseDraft"
+            class="field"
+            placeholder="http://localhost:8787"
+            spellcheck="false"
+            @keyup.enter="saveApiBase"
+          />
+          <button class="ghost-btn inline" @click="saveApiBase">保存</button>
+        </div>
+      </details>
     </section>
 
     <section class="settings-section">
@@ -963,16 +978,12 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
       <div class="tray-hint">
         更新会原地替换程序文件，学习记录不受影响，无需卸载重装
       </div>
+
+      <div class="uninstall-row">
+        <button class="link-danger" @click="uninstallApp">卸载桌面词点</button>
+      </div>
     </section>
 
-    <section class="settings-section">
-      <h3>窗口</h3>
-      <div class="window-actions">
-        <button class="ghost-btn" @click="hideWindow">关闭设置窗口</button>
-        <button class="ghost-btn danger" @click="quitApp">退出程序</button>
-      </div>
-      <div class="tray-hint">单词卡隐藏后，点任务栏右下角托盘图标或按 Ctrl+Shift+D 恢复</div>
-    </section>
   </div>
 
   <!-- ===== 浮窗：置顶、可穿透、可拖拽 ===== -->
@@ -1041,33 +1052,17 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
           </div>
         </div>
 
-        <!-- 工具行：次要操作降级为图标 -->
-        <div class="tool-row">
-          <button class="icon-btn" @click="speak" title="发音 (S)">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a9 9 0 0 1 0 14"/></svg>
-          </button>
-          <button class="icon-btn" :class="{ 'is-active': showDefinition }" @click="flip" :title="showDefinition ? '隐藏释义 (空格)' : '显示释义 (空格)'">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
-          </button>
-          <button class="icon-btn" :class="{ 'is-active': aiText && !aiLoading }" @click="askAi" :disabled="aiLoading" title="AI 释义（服务端生成）">
-            <!-- 星火/闪光 = AI 生成的通用符号；原先是单颗星星，容易被当成「收藏」 -->
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 3.5 13 8.6l5.1 1.5L13 11.6 11.5 16.7 10 11.6 4.9 10.1 10 8.6 11.5 3.5Z"/><path d="M18.5 15.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2Z"/><path d="M6 3.5l.5 1.5 1.5.5-1.5.5L6 7.5l-.5-1.5L4 5.5l1.5-.5L6 3.5Z"/></svg>
-          </button>
-          <button class="icon-btn" :class="{ 'is-active': showSearch }" @click="openSearch" title="搜词 (Ctrl+F)">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          </button>
-          <span class="spacer" />
-          <span class="shortcut-hint" v-if="showDefinition">按 1 2 3 4 评分</span>
-          <span class="shortcut-hint" v-else>Ctrl+F 搜词</span>
-        </div>
-
-        <!-- 评分：主操作，色彩编码 -->
-        <div v-if="showDefinition" class="grade-row">
-          <button class="grade-btn again" @click="grade(1)"><span class="key">1</span>重来</button>
-          <button class="grade-btn hard" @click="grade(2)"><span class="key">2</span>困难</button>
-          <button class="grade-btn good" @click="grade(3)"><span class="key">3</span>良好</button>
-          <button class="grade-btn easy" @click="grade(4)"><span class="key">4</span>简单</button>
-        </div>
+        <GradeBar
+          :show-definition="showDefinition"
+          :ai-active="Boolean(aiText) && !aiLoading"
+          :ai-loading="aiLoading"
+          :show-search="showSearch"
+          @speak="speak"
+          @flip="flip"
+          @ask-ai="askAi"
+          @search="openSearch"
+          @grade="grade"
+        />
       </template>
 
       <!-- 完成态：有下一步引导，不是死胡同 -->
@@ -1125,47 +1120,18 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
           <button class="panel-close" title="关闭" @click="closeOverlay('account')">×</button>
         </div>
 
-        <template v-if="loginUserId">
-          <div class="account-chip">
-            <div class="avatar">{{ accountLabel.slice(0, 1).toUpperCase() }}</div>
-            <div class="info">
-              <div class="name">{{ accountLabel }}</div>
-              <div class="desc">已登录 · 多设备同步已开启</div>
-            </div>
-          </div>
-          <button class="primary-btn" @click="doSync">立即同步</button>
-          <button class="ghost-btn" @click="doLogout">退出登录</button>
-        </template>
-
-        <template v-else>
-          <div class="auth-switch">
-            <span>{{ isRegistering ? '还没有账号？' : '已有账号？' }}</span>
-            <button @click="isRegistering = !isRegistering">
-              {{ isRegistering ? '去登录' : '去注册' }}
-            </button>
-          </div>
-          <input v-model="loginTarget" class="field" placeholder="手机号或邮箱" autocomplete="username" />
-          <div class="code-row">
-            <input
-              v-model="credentialValue"
-              class="field"
-              :type="loginMode === 'code' ? 'text' : 'password'"
-              :placeholder="loginMode === 'code' ? '验证码' : '密码'"
-              :inputmode="loginMode === 'code' ? 'numeric' : 'text'"
-              :maxlength="loginMode === 'code' ? 6 : undefined"
-            />
-            <button v-if="loginMode === 'code'" class="code-btn" :disabled="codeSending || codeCooldown > 0 || !loginTarget.trim()" @click="doSendCode">
-              {{ codeCooldown > 0 ? `${codeCooldown}s` : '发送' }}
-            </button>
-          </div>
-          <button class="primary-btn" @click="doLogin">{{ isRegistering ? '注册并登录' : '登录' }}</button>
-          <button class="mode-link" @click="loginMode = loginMode === 'code' ? 'password' : 'code'">
-            {{ loginMode === 'code' ? '改用密码登录' : '改用验证码登录' }}
-          </button>
-          <div class="overlay-note">未登录也能背单词；登录后可用同步与 AI 释义。</div>
-        </template>
-
-        <div v-if="statusDetail" class="overlay-status">{{ statusDetail }}</div>
+        <AuthPanel
+          :user-id="loginUserId"
+          :account-label="accountLabel"
+          :status-detail="statusDetail"
+          :code-login-enabled="codeLoginEnabled"
+          :code-sending="codeSending"
+          :code-cooldown="codeCooldown"
+          @send-code="doSendCode"
+          @login="doLogin"
+          @logout="doLogout"
+          @sync="doSync"
+        />
         <button class="panel-settings-link" @click="openSettingsWindow">打开完整设置窗口</button>
       </div>
     </div>
@@ -1253,37 +1219,68 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
   white-space: nowrap;
 }
 
-.ai-check {
-  margin-top: 8px;
+/* AI 状态行：一眼看清「能不能用」，而不是让用户自己对照检查项 */
+.ai-status-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
   font-size: 13px;
 }
 
-.ai-check.ok {
-  color: #047857;
-}
-
-.ai-check.fail {
-  color: #b91c1c;
-}
-
-.ai-steps {
-  margin: 12px 0 0;
-  padding-left: 18px;
-  font-size: 13px;
-  line-height: 1.7;
+.ai-status-label {
   color: #6b7280;
 }
 
-.ai-steps li.done {
+.ai-status-value {
   color: #047857;
+  font-weight: 600;
 }
 
-.ai-steps code {
-  padding: 1px 4px;
-  background: #eef2ff;
-  border-radius: 4px;
-  color: #4338ca;
+.ai-status-value.muted {
+  color: #9ca3af;
+  font-weight: 400;
+}
+
+/* 自带密钥配置：与上方状态区分开，避免误以为是运维设置 */
+.ai-config {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px dashed #e5e7eb;
+}
+
+.ai-config .settings-label {
+  margin-top: 8px;
+}
+
+.ai-config-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 4px 0 12px;
+}
+
+/* 高级设置折叠：默认收起，不打扰普通用户 */
+.settings-advanced {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px dashed #e5e7eb;
+}
+
+.settings-advanced summary {
+  color: #6b7280;
   font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.settings-advanced summary:hover {
+  color: #4f46e5;
+}
+
+.settings-advanced .settings-label {
+  margin-top: 12px;
 }
 
 .settings-section {
@@ -1393,176 +1390,23 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
   font-style: italic;
 }
 
-/* 账号相关 */
-.account-chip {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px;
-  background: white;
-  border-radius: 8px;
-  margin-bottom: 12px;
+/* 卸载：低干扰的文字按钮，避免和日常操作抢注意力 */
+.uninstall-row {
+  margin-top: 14px;
 }
 
-.avatar {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: #4f46e5;
-  color: white;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 600;
-  font-size: 18px;
-}
-
-.info .name {
-  font-weight: 600;
-  color: #1f2937;
-}
-
-.info .desc {
-  font-size: 13px;
-  color: #6b7280;
-}
-
-.auth-switch {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 12px;
-  font-size: 14px;
-  color: #6b7280;
-}
-
-.auth-switch button {
+.link-danger {
+  padding: 0;
+  border: none;
   background: none;
-  border: none;
-  color: #4f46e5;
+  color: #9ca3af;
+  font-size: 12px;
   cursor: pointer;
-  font-size: 14px;
 }
 
-.field {
-  width: 100%;
-  padding: 10px 12px;
-  border: 1px solid #d1d5db;
-  border-radius: 6px;
-  margin-bottom: 12px;
-  font-size: 14px;
-}
-
-.code-row {
-  display: flex;
-  gap: 8px;
-}
-
-.code-row .field {
-  flex: 1;
-  margin-bottom: 0;
-}
-
-.code-btn {
-  padding: 10px 16px;
-  background: #4f46e5;
-  color: white;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 14px;
-  white-space: nowrap;
-}
-
-.code-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.primary-btn {
-  width: 100%;
-  padding: 12px;
-  background: #4f46e5;
-  color: white;
-  border: none;
-  border-radius: 8px;
-  font-size: 15px;
-  font-weight: 600;
-  cursor: pointer;
-  margin-top: 12px;
-  transition: background 0.2s;
-}
-
-.primary-btn:hover {
-  background: #4338ca;
-}
-
-.ghost-btn {
-  width: 100%;
-  padding: 10px;
-  background: transparent;
-  border: 1px solid #d1d5db;
-  border-radius: 8px;
-  font-size: 14px;
-  cursor: pointer;
-  margin-top: 8px;
-  transition: all 0.2s;
-}
-
-.ghost-btn:hover {
-  background: #f3f4f6;
-  border-color: #9ca3af;
-}
-
-.ghost-btn.danger {
+.link-danger:hover {
   color: #dc2626;
-  border-color: #fca5a5;
-}
-
-.ghost-btn.danger:hover {
-  background: #fef2f2;
-}
-
-.mode-link {
-  display: block;
-  width: 100%;
-  padding: 8px;
-  background: none;
-  border: none;
-  color: #4f46e5;
-  font-size: 13px;
-  cursor: pointer;
-  margin-top: 8px;
-}
-
-.overlay-note {
-  margin-top: 12px;
-  padding: 10px;
-  background: #eff6ff;
-  border-left: 3px solid #3b82f6;
-  font-size: 13px;
-  color: #1e40af;
-  border-radius: 4px;
-}
-
-.overlay-status {
-  margin-top: 12px;
-  padding: 10px;
-  background: #fef3c7;
-  border-left: 3px solid #f59e0b;
-  font-size: 13px;
-  color: #92400e;
-  border-radius: 4px;
-}
-
-.window-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.window-actions .ghost-btn {
-  flex: 1;
-  margin-top: 0;
+  text-decoration: underline;
 }
 
 .tray-hint {
