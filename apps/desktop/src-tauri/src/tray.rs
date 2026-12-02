@@ -1,7 +1,7 @@
 /**
  * 系统托盘与全局快捷键
  * 托盘左键：直接显示单词卡（用户的本能操作，不该再让用户进菜单找）
- * 托盘右键：弹出菜单（显示/隐藏、设置、同步、退出）
+ * 托盘右键：弹出菜单（显示/隐藏、设置、反馈、同步、退出）
  * 全局快捷键：Ctrl+Shift+D 切换浮窗显示
  */
 use tauri::{
@@ -36,9 +36,10 @@ fn toggle_pet(app: &tauri::AppHandle) {
 pub fn build_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     let show = MenuItem::with_id(app, "show", "显示/隐藏单词卡", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "账号与设置", true, None::<&str>)?;
+    let feedback = MenuItem::with_id(app, "feedback", "意见反馈", true, None::<&str>)?;
     let sync = MenuItem::with_id(app, "sync", "立即同步", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 DeskEnglish", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &settings, &sync, &quit])?;
+    let quit = MenuItem::with_id(app, "quit", "退出桌面词点", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &settings, &feedback, &sync, &quit])?;
 
     // 托盘图标：编译时嵌入 32x32 PNG，避免运行时路径依赖
     let tray_icon = Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
@@ -48,7 +49,7 @@ pub fn build_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
         .menu(&menu)
         // 左键不再弹菜单：单击直接唤回单词卡，右键才是菜单
         .show_menu_on_left_click(false)
-        .tooltip("DeskEnglish - 左键显示单词卡，右键菜单")
+        .tooltip("桌面词点 - 每天扫一眼 · 左键显示单词卡，右键菜单")
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -71,6 +72,9 @@ pub fn build_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
                     let _ = w.show();
                     let _ = w.set_focus();
                 }
+            }
+            "feedback" => {
+                let _ = app.emit("tray-feedback", ());
             }
             "sync" => {
                 let _ = app.emit("tray-sync", ());

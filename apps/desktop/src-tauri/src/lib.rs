@@ -1,5 +1,5 @@
 /**
- * DeskEnglish Tauri 原生层
+ * 桌面词点 Tauri 原生层
  * 职责：透明浮窗、点击穿透与命中检测、托盘、快捷键、TTS 桥接、凭据存储
  * 注意：这里只写系统级能力，业务逻辑全部在前端 TS
  */
@@ -20,6 +20,10 @@ pub fn run() {
     #[cfg_attr(mobile, allow(unused_mut))]
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_sql::Builder::default().build())
+        // AI 直连：用户自带密钥时由 Rust 层请求厂商接口，避免 webview 跨域拦截
+        .plugin(tauri_plugin_http::init())
+        // 外链：设置页里的「去申请密钥」需要在系统浏览器打开
+        .plugin(tauri_plugin_opener::init())
         // 进程重启（更新后 relaunch 用）：两端都可用
         .plugin(tauri_plugin_process::init());
 
@@ -77,7 +81,7 @@ pub fn run() {
             commands::ensure_wordbook,
             commands::show_pet_window,
             commands::hide_pet_window,
-            commands::quit_app,
+            commands::uninstall_app,
             commands::set_clickthrough,
             commands::set_pinned,
             commands::set_hit_regions,
@@ -88,5 +92,5 @@ pub fn run() {
             commands::clear_tokens,
         ])
         .run(tauri::generate_context!())
-        .expect("启动 DeskEnglish 失败");
+        .expect("启动桌面词点失败");
 }

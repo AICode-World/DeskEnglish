@@ -710,7 +710,7 @@ def generate_demo_wordbanks(output_dir: Path):
 def main():
     import argparse
     
-    parser = argparse.ArgumentParser(description='构建DeskEnglish词库')
+    parser = argparse.ArgumentParser(description='构建桌面词点词库')
     parser.add_argument('--ecdict-path', type=Path, help='ECDICT CSV文件路径')
     parser.add_argument('--output-dir', type=Path, 
                        default=Path(__file__).parent.parent / 'apps/desktop/src-tauri/resources',
@@ -722,7 +722,7 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
     
     print("=" * 60)
-    print("DeskEnglish 词库构建工具")
+    print("桌面词点 词库构建工具")
     print("=" * 60)
     
     if args.ecdict_path and args.ecdict_path.exists():

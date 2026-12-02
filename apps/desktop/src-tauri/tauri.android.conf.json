@@ -4,7 +4,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "DeskEnglish",
+        "title": "桌面词点",
         "width": 400,
         "height": 800,
         "visible": true,

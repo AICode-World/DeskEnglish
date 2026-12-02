@@ -1,4 +1,4 @@
-/**
+/*
  * 系统 TTS 桥接
  * Windows: 通过隐藏窗口的 PowerShell 调用 SAPI（COM），无需额外依赖
  * macOS: 通过 `say` 命令
@@ -29,7 +29,7 @@ pub fn speak(text: &str) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        return speak_windows(&sanitized);
+        speak_windows(&sanitized)
     }
 
     #[cfg(target_os = "macos")]
