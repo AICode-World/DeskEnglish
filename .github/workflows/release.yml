@@ -105,6 +105,12 @@ jobs:
       - name: 校验升级不丢数据
         run: python scripts/test_upgrade.py
 
+      - name: 单元测试
+        run: pnpm -r --if-present test
+
+      - name: 服务端类型检查
+        run: pnpm --filter @desk-english/server typecheck
+
       - name: 前端类型检查
         run: pnpm --filter @desk-english/desktop typecheck
 
@@ -266,6 +272,8 @@ jobs:
       - name: 构建 Tauri 应用
         run: pnpm --filter @desk-english/desktop tauri build --target ${{ matrix.target }} ${{ matrix.args }}
         env:
+          # 安装版内置的正式服务端地址（仓库 Variables 可覆盖，未设置时用默认域名）
+          VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://deskenglish.com' }}
           # 自动更新签名：缺任一 Secret 时仅不产出更新包，安装包仍正常生成
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -499,7 +507,7 @@ jobs:
             echo "prerelease=false" >> $GITHUB_OUTPUT
           fi
           {
-            echo "## DeskEnglish v${VERSION}"
+            echo "## 桌面词点 v${VERSION}"
             echo ""
             echo "### 安装包"
             echo "- Windows: \`.exe\` 安装版 / \`.msi\`"
@@ -555,7 +563,10 @@ jobs:
 
           export PKG_NAME="$(basename "$TARGET_PKG")"
           export SIGNATURE="$(cat "$TARGET_PKG.sig")"
-          export DL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${PKG_NAME}"
+          # 安装包名现在含中文（productName=桌面词点），URL 里必须转成
+          # 百分号编码，否则 latest.json 里的下载地址在部分客户端不合法。
+          export PKG_NAME_ENC="$(node -e 'process.stdout.write(encodeURIComponent(process.env.PKG_NAME))')"
+          export DL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${PKG_NAME_ENC}"
           export NOTES="$(node -e "process.stdout.write(JSON.stringify(require('fs').readFileSync('notes.md','utf8')))")"
 
           echo "更新包: $PKG_NAME"
@@ -584,7 +595,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.verify.outputs.tag || github.ref_name }}
-          name: DeskEnglish v${{ steps.meta.outputs.version }}
+          name: 桌面词点 v${{ steps.meta.outputs.version }}
           body_path: notes.md
           files: |
             release/*
