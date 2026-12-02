@@ -3,7 +3,7 @@
  * TODO: sendCode 中的邮件/短信发送为占位实现，拿到服务商凭证后替换
  */
 import { randomInt, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 import { db } from '../db/index';
 import { verifyCodes } from '@desk-english/shared/schema';
 import type { VerifyScene } from '@desk-english/shared/contracts';
@@ -25,12 +25,20 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(ba, bb);
 }
 
-/** 发送入口：根据渠道分发（当前为占位日志实现） */
+/**
+ * 发送入口：根据渠道分发（当前为占位实现）。
+ * 占位期间验证码只在本机开发时打到控制台；生产环境绝不输出明文，
+ * 否则任何能看日志的人都能登录任意账号。
+ */
 async function deliver(channel: 'email' | 'sms', target: string, code: string): Promise<void> {
   // TODO: 接入 Resend / 阿里云短信 SDK
   // 邮件：await resend.emails.send({ from, to: target, subject, html })
   // 短信：await aliyunSms.send({ phone: target, signName, templateCode, params: { code } })
-  console.log(`[verify-code] 发送 ${channel} 到 ${target}: ${code}（占位实现，生产必须接入服务商）`);
+  if (process.env.NODE_ENV === 'production') {
+    console.warn(`[verify-code] 未接入发送服务商，${channel} 验证码发送被跳过`);
+    return;
+  }
+  console.log(`[verify-code] 发送 ${channel} 到 ${target}: ${code}（仅开发环境，生产不会输出）`);
 }
 
 /** 发送验证码：先做限流，再生成并落库 */
@@ -84,7 +92,8 @@ export async function verifyCode(
         gt(verifyCodes.expiresAt, new Date())
       )
     )
-    .orderBy(verifyCodes.createdAt)
+    // 取最新一条：用户重新发送后，只有新码有效，旧码不该再参与比对
+    .orderBy(desc(verifyCodes.createdAt))
     .limit(1);
 
   if (row.length === 0) return false;

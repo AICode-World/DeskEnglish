@@ -12,6 +12,7 @@ import {
   userWordState,
   settings,
   aiUsage,
+  feedbacks,
   verifyCodes,
 } from '@desk-english/shared/schema';
 
@@ -46,6 +47,7 @@ meRoutes.delete('/', async (c) => {
 
     // 删除顺序：先子表（有外键），最后 users
     await db.delete(aiUsage).where(eq(aiUsage.userId, userId));
+    await db.delete(feedbacks).where(eq(feedbacks.userId, userId));
     await db.delete(settings).where(eq(settings.userId, userId));
     await db.delete(userWordState).where(eq(userWordState.userId, userId));
     await db.delete(reviewEvents).where(eq(reviewEvents.userId, userId));

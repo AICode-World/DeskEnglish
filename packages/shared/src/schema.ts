@@ -169,6 +169,39 @@ export const aiUsage = pgTable(
   (t) => [uniqueIndex('uq_study_usage_day').on(t.userId, t.usageDate)],
 );
 
+/** 用户反馈表：登录用户关联 userId，匿名反馈 userId 为空 */
+export const feedbacks = pgTable(
+  'english_study_feedbacks',
+  {
+    /** 反馈唯一标识，UUID v4 */
+    id: text('id').primaryKey(),
+    /** 提交用户标识；匿名反馈为空，注销用户后置空 */
+    userId: text('user_id').references(() => users.id, { onDelete: 'set null' }),
+    /** 反馈类型：bug 问题 / suggestion 建议 / other 其他 */
+    category: text('category').notNull(),
+    /** 反馈正文 */
+    content: text('content').notNull(),
+    /** 用户留下的联系方式（邮箱/微信等），可为空 */
+    contact: text('contact'),
+    /** 提交时客户端版本 */
+    appVersion: text('app_version'),
+    /** 提交时操作系统摘要 */
+    os: text('os'),
+    /** 提交时当前词库 */
+    currentBook: text('current_book'),
+    /** 可选基础诊断信息，JSON 字符串 */
+    diagnostics: text('diagnostics'),
+    /** 处理状态：new 新反馈 / processing 处理中 / closed 已关闭 */
+    status: text('status').default('new').notNull(),
+    /** 提交时间 */
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    index('idx_study_feedback_created').on(t.createdAt),
+    index('idx_study_feedback_user').on(t.userId),
+  ],
+);
+
 /** 类型推导：供前后端共享 */
 export type User = typeof users.$inferSelect;
 export type NewUser = typeof users.$inferInsert;
@@ -176,3 +209,5 @@ export type ReviewEvent = typeof reviewEvents.$inferSelect;
 export type NewReviewEvent = typeof reviewEvents.$inferInsert;
 export type UserWordState = typeof userWordState.$inferSelect;
 export type Setting = typeof settings.$inferSelect;
+export type Feedback = typeof feedbacks.$inferSelect;
+export type NewFeedback = typeof feedbacks.$inferInsert;

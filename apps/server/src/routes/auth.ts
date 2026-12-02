@@ -14,6 +14,7 @@ import {
   sendCodeSchema,
   resetPasswordSchema,
   refreshSchema,
+  VERIFY_CODE_ENABLED,
   type AuthResponse,
 } from '@desk-english/shared/contracts';
 import {
@@ -29,6 +30,10 @@ export const authRoutes = new Hono();
 /** 统一错误响应 */
 const fail = (c: any, status: number, message: string, error = 'AUTH_ERROR') =>
   c.json({ error, message }, status);
+
+/** 验证码通道关闭时的统一回应：明确告诉客户端「别走这条路」，而不是含糊报错 */
+const codeDisabled = (c: any) =>
+  fail(c, 403, '验证码登录暂未开放，请使用密码登录', 'CODE_LOGIN_DISABLED');
 
 /** 根据标识（邮箱或手机号）查用户 */
 async function findUserBy(target: { email?: string; phone?: string }) {
@@ -69,6 +74,8 @@ function authResponse(user: any, deviceId: string): AuthResponse {
 
 /** POST /api/auth/send-code —— 发送验证码 */
 authRoutes.post('/send-code', zValidator('json', sendCodeSchema), async (c) => {
+  if (!VERIFY_CODE_ENABLED) return codeDisabled(c);
+
   const { target, channel, scene } = c.req.valid('json');
   const result = await sendVerifyCode(target, channel, scene);
   return result.ok
@@ -79,6 +86,9 @@ authRoutes.post('/send-code', zValidator('json', sendCodeSchema), async (c) => {
 /** POST /api/auth/register —— 注册（标识 + 密码或验证码） */
 authRoutes.post('/register', zValidator('json', registerSchema), async (c) => {
   const body = c.req.valid('json');
+
+  // 通道关闭期间不接受验证码注册，避免客户端拿不到码却一直在校验失败
+  if (body.code && !VERIFY_CODE_ENABLED) return codeDisabled(c);
 
   // 若用验证码，先校验（场景固定 register，防止跨场景复用）
   if (body.code) {
@@ -123,6 +133,8 @@ authRoutes.post('/login', zValidator('json', loginSchema), async (c) => {
   if (!user) return fail(c, 404, '账号不存在，请先注册', 'USER_NOT_FOUND');
   if (user.status !== 'active') return fail(c, 403, '账号已被禁用', 'ACCOUNT_DISABLED');
 
+  if (body.code && !VERIFY_CODE_ENABLED) return codeDisabled(c);
+
   if (body.code) {
     // 验证码登录：账号不存在 register 流程会自动注册；这里账号已存在则校验 code
     const target = body.email ?? body.phone!;
@@ -141,11 +153,15 @@ authRoutes.post('/login', zValidator('json', loginSchema), async (c) => {
 
 /** POST /api/auth/reset-password —— 通过验证码重置密码 */
 authRoutes.post('/reset-password', zValidator('json', resetPasswordSchema), async (c) => {
+  // 重置密码依赖验证码，通道关闭期间这条路径走不通，直接说明原因
+  if (!VERIFY_CODE_ENABLED) return codeDisabled(c);
+
   const { target, code, newPassword } = c.req.valid('json');
   const ok = await verifyCode(target, 'reset', code);
   if (!ok) return fail(c, 400, '验证码错误或已过期', 'INVALID_CODE');
 
-  const user = await findUserBy({ email: target.includes('@') ? target : undefined, phone: target.includes('@') ? undefined : target });
+  const isEmail = target.includes('@');
+  const user = await findUserBy(isEmail ? { email: target } : { phone: target });
   if (!user) return fail(c, 404, '账号不存在', 'USER_NOT_FOUND');
 
   await db

@@ -19,6 +19,15 @@ export type VerifyScene = z.infer<typeof verifySceneSchema>;
 /** 验证码渠道 */
 export const verifyChannelSchema = z.enum(['email', 'sms']);
 
+/**
+ * 验证码（短信/邮件）通道开关。
+ * 服务商还在申请中，暂不对外开放：只保留「密码登录」，注册也走密码。
+ * 前端据此隐藏验证码入口，服务端据此拒绝相关请求，
+ * 避免出现「界面能点、请求必然失败」的假功能。
+ * 接入发送服务商后改成 true 即可，其余代码无需改动。
+ */
+export const VERIFY_CODE_ENABLED = false;
+
 /** 登录标识基础字段（邮箱或手机号至少一个，由上层 schema refine 保证） */
 export const identityFields = {
   email: z.string().email('邮箱格式不正确').optional(),
@@ -124,6 +133,24 @@ export const aiExplainSchema = z.object({
   context: z.string().max(500).optional().describe('可选上下文，如例句场景'),
 });
 export type AiExplainInput = z.infer<typeof aiExplainSchema>;
+
+/** ============ 意见反馈 ============ */
+
+/** 反馈分类 */
+export const feedbackCategorySchema = z.enum(['bug', 'suggestion', 'other']);
+export type FeedbackCategory = z.infer<typeof feedbackCategorySchema>;
+
+/** 反馈提交请求：userId 由服务端从 token 注入，不接受客户端传 */
+export const feedbackSchema = z.object({
+  category: feedbackCategorySchema,
+  content: z.string().trim().min(10, '请至少写 10 个字，方便我们定位问题').max(2000, '反馈内容最多 2000 字'),
+  contact: z.string().trim().max(120, '联系方式最多 120 字').optional(),
+  appVersion: z.string().max(50).optional(),
+  os: z.string().max(200).optional(),
+  currentBook: z.string().max(100).optional(),
+  diagnostics: z.record(z.string(), z.unknown()).optional(),
+});
+export type FeedbackInput = z.infer<typeof feedbackSchema>;
 
 /** ============ 通用错误响应 ============ */
 export const errorResponseSchema = z.object({

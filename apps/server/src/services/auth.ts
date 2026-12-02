@@ -3,10 +3,12 @@
  */
 import argon2 from 'argon2';
 import jwt from 'jsonwebtoken';
+import { config } from '../config';
 
-const JWT_SECRET = process.env.JWT_SECRET ?? 'dev-only-secret-change-me';
-const ACCESS_TTL = Number(process.env.JWT_ACCESS_TTL ?? 7200);
-const REFRESH_TTL = Number(process.env.JWT_REFRESH_TTL ?? 2592000);
+/** 密钥与有效期统一来自启动期校验过的配置，不在各处重复读环境变量 */
+const JWT_SECRET = config.jwtSecret;
+const ACCESS_TTL = config.accessTtl;
+const REFRESH_TTL = config.refreshTtl;
 
 /** JWT 载荷：uid 用户标识 + did 设备标识 */
 export interface JwtPayload extends jwt.JwtPayload {

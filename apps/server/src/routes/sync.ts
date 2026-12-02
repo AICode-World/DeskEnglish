@@ -5,7 +5,7 @@
 import { Hono } from 'hono';
 import type { AuthVariables } from '../middleware/auth';
 import { zValidator } from '@hono/zod-validator';
-import { and, asc, eq, gt, inArray } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index';
 import {
   reviewEvents,
@@ -13,7 +13,7 @@ import {
   settings,
 } from '@desk-english/shared/schema';
 import { syncRequestSchema } from '../sync-contract';
-import { aggregate } from '../services/fsrs-aggregate';
+import { planStateUpdates } from '../services/sync-apply';
 import type { SyncResponse, StateChange, SettingChange } from '@desk-english/shared/sync';
 
 export const syncRoutes = new Hono<{ Variables: AuthVariables }>();
@@ -44,66 +44,103 @@ syncRoutes.post('/', zValidator('json', syncRequestSchema), async (c) => {
   }
 
   // 2) 处理设置变更（LWW：仅当客户端时间更新才写）
-  if (body.settingChanges && body.settingChanges.length > 0) {
-    for (const change of body.settingChanges) {
-      const existing = await db
-        .select({ updatedAt: settings.updatedAt })
-        .from(settings)
-        .where(and(eq(settings.userId, userId), eq(settings.key, change.key)))
-        .limit(1);
-      if (existing.length === 0 || existing[0].updatedAt < change.updatedAt) {
-        await db
-          .insert(settings)
-          .values({ userId, key: change.key, value: change.value, updatedAt: change.updatedAt })
-          .onConflictDoUpdate({
-            target: [settings.userId, settings.key],
-            set: { value: change.value, updatedAt: change.updatedAt },
-          });
-      }
+  //    同一批里同一 key 以最后一条为准，避免一次 UPSERT 命中同一行两次
+  const incomingSettings = new Map<string, { key: string; value: string; updatedAt: number }>();
+  for (const change of body.settingChanges ?? []) {
+    incomingSettings.set(change.key, change);
+  }
+
+  if (incomingSettings.size > 0) {
+    const keys = [...incomingSettings.keys()];
+    const existing = await db
+      .select({ key: settings.key, updatedAt: settings.updatedAt })
+      .from(settings)
+      .where(and(eq(settings.userId, userId), inArray(settings.key, keys)));
+
+    const existingAt = new Map(existing.map((row) => [row.key, row.updatedAt]));
+    const rows = [...incomingSettings.values()]
+      .filter((change) => {
+        const stored = existingAt.get(change.key);
+        return stored === undefined || stored < change.updatedAt;
+      })
+      .map((change) => ({
+        userId,
+        key: change.key,
+        value: change.value,
+        updatedAt: change.updatedAt,
+      }));
+
+    if (rows.length > 0) {
+      await db
+        .insert(settings)
+        .values(rows)
+        .onConflictDoUpdate({
+          target: [settings.userId, settings.key],
+          set: {
+            value: sql`excluded.value`,
+            updatedAt: sql`excluded.updated_at`,
+          },
+        });
     }
   }
 
   // 3) 重算受影响的词状态（只重算本次有新事件的词）
+  //    历史事件与现有状态各取一次，按词分组后本地重放，避免逐词往返数据库
   if (acceptedEvents > 0) {
     const affectedWordIds = [...new Set(body.events.map((e) => e.wordId))];
-    const now = Date.now();
 
-    for (const wordId of affectedWordIds) {
-      // 取该词全部历史事件（含本次），按时间升序 —— 保证聚合结果正确
-      const events = await db
-        .select({ grade: reviewEvents.grade, reviewedAt: reviewEvents.reviewedAt })
+    const [history, currentStates] = await Promise.all([
+      db
+        .select({
+          wordId: reviewEvents.wordId,
+          grade: reviewEvents.grade,
+          reviewedAt: reviewEvents.reviewedAt,
+        })
         .from(reviewEvents)
-        .where(and(eq(reviewEvents.userId, userId), eq(reviewEvents.wordId, wordId)))
-        .orderBy(asc(reviewEvents.reviewedAt));
-
-      const current = await db
-        .select()
+        .where(
+          and(eq(reviewEvents.userId, userId), inArray(reviewEvents.wordId, affectedWordIds))
+        )
+        .orderBy(asc(reviewEvents.reviewedAt)),
+      db
+        .select({
+          wordId: userWordState.wordId,
+          stability: userWordState.stability,
+          difficulty: userWordState.difficulty,
+          reps: userWordState.reps,
+          lapses: userWordState.lapses,
+        })
         .from(userWordState)
-        .where(and(eq(userWordState.userId, userId), eq(userWordState.wordId, wordId)))
-        .limit(1);
+        .where(
+          and(eq(userWordState.userId, userId), inArray(userWordState.wordId, affectedWordIds))
+        ),
+    ]);
 
-      const result = aggregate(current[0], events);
+    const updates = planStateUpdates(affectedWordIds, history, currentStates);
+
+    if (updates.length > 0) {
       await db
         .insert(userWordState)
-        .values({
-          userId,
-          wordId,
-          stability: result.stability,
-          difficulty: result.difficulty,
-          reps: result.reps,
-          lapses: result.lapses,
-          nextReview: result.nextReview,
-          updatedAt: result.updatedAt,
-        })
+        .values(
+          updates.map((u) => ({
+            userId,
+            wordId: u.wordId,
+            stability: u.stability,
+            difficulty: u.difficulty,
+            reps: u.reps,
+            lapses: u.lapses,
+            nextReview: u.nextReview,
+            updatedAt: u.updatedAt,
+          }))
+        )
         .onConflictDoUpdate({
           target: [userWordState.userId, userWordState.wordId],
           set: {
-            stability: result.stability,
-            difficulty: result.difficulty,
-            reps: result.reps,
-            lapses: result.lapses,
-            nextReview: result.nextReview,
-            updatedAt: result.updatedAt,
+            stability: sql`excluded.stability`,
+            difficulty: sql`excluded.difficulty`,
+            reps: sql`excluded.reps`,
+            lapses: sql`excluded.lapses`,
+            nextReview: sql`excluded.next_review`,
+            updatedAt: sql`excluded.updated_at`,
           },
         });
     }
