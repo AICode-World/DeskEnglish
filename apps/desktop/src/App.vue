@@ -23,6 +23,11 @@ import {
   register,
   sendCode,
   aiExplainStream,
+  AiError,
+  type AiErrorCode,
+  getApiBase,
+  setApiBase,
+  pingServer,
   restoreTokens,
   clearTokens,
 } from './api';
@@ -168,6 +173,16 @@ const isSettingsWindow = isMobile || appWindow.label === 'main';
 const showDefinition = ref(false);
 const aiText = ref('');
 const aiLoading = ref(false);
+/**
+ * AI 释义失败信息：带 code 是为了给出可执行的下一步
+ * （未登录→去登录，服务端没配密钥→去配置，连不上→重试），
+ * 而不是把 `TypeError: Failed to fetch` 直接甩给用户。
+ */
+const aiError = ref<{ code: AiErrorCode; message: string } | null>(null);
+
+/** 服务端地址（设置页可改，供自建服务端的用户使用） */
+const apiBaseDraft = ref('');
+const serverCheck = ref<'idle' | 'checking' | 'ok' | 'fail'>('idle');
 
 /** 浮窗置顶：默认开；关掉后卡片不再压住其他程序窗口 */
 const pinned = ref(true);
@@ -213,6 +228,11 @@ onMounted(async () => {
   try {
     await initDb();
     await getSyncMeta(); // 确保设备元数据已初始化
+
+    // 恢复自定义服务端地址：必须早于任何网络请求（登录恢复、同步、AI）
+    const savedApiBase = await getSetting('api_base');
+    if (savedApiBase) setApiBase(savedApiBase);
+    apiBaseDraft.value = getApiBase();
 
     // 加载可用词库：按学习难度排序，界面顺序不随 SQL 返回顺序变化
     availableBooks.value = sortBooks(await listBookTags());
@@ -457,6 +477,7 @@ function resetCardState(): void {
   showDefinition.value = false;
   aiText.value = '';
   aiLoading.value = false;
+  aiError.value = null;
   current.value = words.value[index.value] ?? null;
 }
 
@@ -513,19 +534,41 @@ async function speak(): Promise<void> {
   if (!current.value) return;
   try {
     await invoke('speak_text', { text: current.value.word });
+    // 上一次失败留下的告警要清掉，否则用户会以为一直有问题
+    if (statusWarn.value && status.value.startsWith('发音')) {
+      status.value = loginUserId.value ? '已登录' : '离线学习';
+      statusWarn.value = false;
+      statusDetail.value = '';
+    }
   } catch (err) {
-    status.value = '发音不可用';
+    const detail = err instanceof Error ? err.message : String(err);
+    status.value = '发音失败';
     statusWarn.value = true;
-    statusDetail.value = String(err);
-    console.error(err);
+    statusDetail.value = `系统语音出错：${detail}`;
+    console.error('[DeskEnglish] TTS 失败:', err);
   }
 }
 
 /** AI 释义（流式） */
 async function askAi(): Promise<void> {
   if (!current.value || aiLoading.value) return;
-  aiLoading.value = true;
+  aiError.value = null;
   aiText.value = '';
+
+  // AI 结果渲染在释义面板里：未展开时先展开，否则点了像没反应
+  if (!showDefinition.value) {
+    showDefinition.value = true;
+    await nextTick();
+    await reportHitRegions();
+  }
+
+  // AI 释义由服务端代理，未登录必然 401：先拦下来，直接给出「去登录」
+  if (!loginUserId.value) {
+    aiError.value = { code: 'unauthorized', message: 'AI 释义需要登录后才能使用' };
+    return;
+  }
+
+  aiLoading.value = true;
   try {
     await aiExplainStream(
       current.value.word,
@@ -533,10 +576,46 @@ async function askAi(): Promise<void> {
       () => (aiLoading.value = false)
     );
   } catch (err) {
-    aiText.value = `生成失败：${err}`;
     aiLoading.value = false;
+    const e = err instanceof AiError ? err : new AiError('unknown', String(err));
+    aiError.value = { code: e.code, message: e.message };
+    if (e.code === 'network') {
+      status.value = '连不上服务端';
+      statusWarn.value = true;
+      statusDetail.value = `请确认 ${getApiBase()} 已启动`;
+    }
   }
 }
+
+/** 浮窗里点「去配置」：打开设置窗口的 AI 区块 */
+async function goConfigureAi(): Promise<void> {
+  if (isSettingsWindow) {
+    document.getElementById('ai-settings')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  await openSettingsWindow();
+}
+
+/** 保存服务端地址并立即生效 */
+async function saveApiBase(): Promise<void> {
+  const before = getApiBase();
+  const next = setApiBase(apiBaseDraft.value);
+  apiBaseDraft.value = next;
+  if (next !== before) await setSetting('api_base', next);
+  serverCheck.value = 'idle';
+  statusDetail.value = `服务端地址已保存：${next}`;
+}
+
+/** 检测服务端是否在线（只打 /health，不消耗 AI 配额） */
+async function checkServer(): Promise<void> {
+  serverCheck.value = 'checking';
+  const ok = await pingServer();
+  serverCheck.value = ok ? 'ok' : 'fail';
+  statusDetail.value = ok
+    ? `服务端在线：${getApiBase()}`
+    : `连不上 ${getApiBase()}，请检查地址或确认服务端已启动`;
+}
+
 
 /** 手动同步 */
 async function doSync(): Promise<void> {
@@ -723,15 +802,8 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
           <h2>账号与设置</h2>
           <span class="settings-sub">DeskEnglish · 桌面背单词</span>
         </div>
-        <button class="search-entry" @click="openSearch" title="全库搜词 (Ctrl+F)">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          搜词
-        </button>
       </div>
     </header>
-
-    <!-- 全局搜索面板（设置窗口与浮窗共用） -->
-    <SearchPanel v-if="showSearch" @close="closeSearch" />
 
     <section class="settings-section">
       <h3>学习进度</h3>
@@ -815,6 +887,40 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
         <div class="overlay-note">未登录也能背单词；登录后可用同步与 AI 释义。</div>
       </template>
       <div v-if="statusDetail" class="overlay-status">{{ statusDetail }}</div>
+    </section>
+
+    <!-- AI 释义：云服务配置入口。密钥只在服务端，这里是客户端能改的全部 -->
+    <section id="ai-settings" class="settings-section">
+      <h3>AI 释义</h3>
+      <p class="settings-line">
+        AI 释义由服务端代理生成，模型密钥只保存在服务端，客户端不接触。
+      </p>
+
+      <label class="settings-label" for="api-base">服务端地址</label>
+      <div class="api-base-row">
+        <input
+          id="api-base"
+          v-model="apiBaseDraft"
+          class="field"
+          placeholder="http://localhost:8787"
+          spellcheck="false"
+          @keyup.enter="saveApiBase"
+        />
+        <button class="ghost-btn inline" @click="saveApiBase">保存</button>
+        <button class="ghost-btn inline" :disabled="serverCheck === 'checking'" @click="checkServer">
+          {{ serverCheck === 'checking' ? '检测中…' : '检测服务' }}
+        </button>
+      </div>
+      <div v-if="serverCheck === 'ok'" class="ai-check ok">服务端在线</div>
+      <div v-else-if="serverCheck === 'fail'" class="ai-check fail">连不上服务端，请确认地址或先启动服务端</div>
+
+      <ul class="ai-steps">
+        <li :class="{ done: !!loginUserId }">
+          {{ loginUserId ? '已登录，AI 按账号限流' : '先在上面「账号与同步」登录：AI 接口需要登录态' }}
+        </li>
+        <li>服务端 <code>.env</code> 里填 DEEPSEEK_API_KEY，改完重启服务端</li>
+        <li>点「检测服务」确认地址连通，再回单词卡点 AI 图标</li>
+      </ul>
     </section>
 
     <section class="settings-section">
@@ -913,9 +1019,22 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
               {{ current.definition }}
               <span v-if="current.example" class="example">{{ current.example }}</span>
             </div>
-            <div v-if="aiText || aiLoading" class="ai-bubble">
+            <div v-if="aiText || aiLoading || aiError" class="ai-bubble" :class="{ 'ai-bubble-error': aiError }">
               <span class="ai-label">AI 释义</span>
-              <div class="ai-text" :class="{ 'ai-loading-dots': aiLoading && !aiText }">
+              <!-- 失败：说明原因 + 给一个能走下去的按钮，而不是甩报错 -->
+              <div v-if="aiError" class="ai-error">
+                <div class="ai-error-text">{{ aiError.message }}</div>
+                <button v-if="aiError.code === 'unauthorized'" class="ai-action" @click="openOverlay('account')">
+                  去登录
+                </button>
+                <button v-else-if="aiError.code === 'not-configured'" class="ai-action" @click="goConfigureAi">
+                  去配置
+                </button>
+                <button v-else-if="aiError.code === 'network' || aiError.code === 'unknown'" class="ai-action" @click="askAi">
+                  重试
+                </button>
+              </div>
+              <div v-else class="ai-text" :class="{ 'ai-loading-dots': aiLoading && !aiText }">
                 {{ aiLoading && !aiText ? '正在生成' : aiText }}
               </div>
             </div>
@@ -930,8 +1049,9 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
           <button class="icon-btn" :class="{ 'is-active': showDefinition }" @click="flip" :title="showDefinition ? '隐藏释义 (空格)' : '显示释义 (空格)'">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
           </button>
-          <button class="icon-btn" :class="{ 'is-active': aiText && !aiLoading }" @click="askAi" :disabled="aiLoading" title="AI 释义">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="m12 3 1.9 5.8L20 10.7l-5.1 3.7L16.8 20 12 16.9 7.2 20l1.9-5.6L4 10.7l6.1-1.9L12 3z"/></svg>
+          <button class="icon-btn" :class="{ 'is-active': aiText && !aiLoading }" @click="askAi" :disabled="aiLoading" title="AI 释义（服务端生成）">
+            <!-- 星火/闪光 = AI 生成的通用符号；原先是单颗星星，容易被当成「收藏」 -->
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 3.5 13 8.6l5.1 1.5L13 11.6 11.5 16.7 10 11.6 4.9 10.1 10 8.6 11.5 3.5Z"/><path d="M18.5 15.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2Z"/><path d="M6 3.5l.5 1.5 1.5.5-1.5.5L6 7.5l-.5-1.5L4 5.5l1.5-.5L6 3.5Z"/></svg>
           </button>
           <button class="icon-btn" :class="{ 'is-active': showSearch }" @click="openSearch" title="搜词 (Ctrl+F)">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -1076,7 +1196,11 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
   margin: 0 auto;
   padding: 24px;
   background: white;
-  min-height: 100vh;
+  /* 全局 html/body 是 overflow:hidden（浮窗不能滚），
+     设置页必须自己撑出滚动条，否则下面的分区永远看不到 */
+  height: 100vh;
+  box-sizing: border-box;
+  overflow-y: auto;
 }
 
 .settings-header {
@@ -1097,30 +1221,69 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
   gap: 12px;
 }
 
-.search-entry {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 14px;
-  border: 1px solid #d1d5db;
-  background: #fff;
-  border-radius: 8px;
-  font-size: 14px;
-  color: #374151;
-  cursor: pointer;
-  transition: all 0.15s;
-  flex-shrink: 0;
-}
-
-.search-entry:hover {
-  border-color: #4f46e5;
-  color: #4f46e5;
-  background: #eef2ff;
-}
-
 .settings-sub {
   font-size: 14px;
   color: #6b7280;
+}
+
+/* AI 释义配置 */
+.settings-label {
+  display: block;
+  margin: 12px 0 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #4b5563;
+}
+
+.api-base-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.api-base-row .field {
+  flex: 1;
+  margin-bottom: 0;
+}
+
+.ghost-btn.inline {
+  width: auto;
+  margin-top: 0;
+  padding: 9px 14px;
+  white-space: nowrap;
+}
+
+.ai-check {
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.ai-check.ok {
+  color: #047857;
+}
+
+.ai-check.fail {
+  color: #b91c1c;
+}
+
+.ai-steps {
+  margin: 12px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #6b7280;
+}
+
+.ai-steps li.done {
+  color: #047857;
+}
+
+.ai-steps code {
+  padding: 1px 4px;
+  background: #eef2ff;
+  border-radius: 4px;
+  color: #4338ca;
+  font-size: 12px;
 }
 
 .settings-section {

@@ -237,6 +237,38 @@ html, body, #app {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* 失败态：只说明原因 + 一个能走下去的按钮，不再甩原始报错 */
+.ai-bubble.ai-bubble-error {
+  background: #fffbfb;
+  border-color: #fecaca;
+}
+.ai-bubble.ai-bubble-error .ai-label {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.ai-error {
+  font-size: 12px;
+  line-height: 1.55;
+  color: #b91c1c;
+}
+.ai-error-text {
+  word-break: break-word;
+}
+.ai-action {
+  margin-top: 6px;
+  padding: 4px 12px;
+  border: 1px solid #fca5a5;
+  border-radius: 999px;
+  background: #fff;
+  color: #b91c1c;
+  font-size: 11px;
+  cursor: pointer;
+}
+.ai-action:hover {
+  background: #fef2f2;
+  border-color: #ef4444;
+}
 .ai-loading-dots::after {
   content: '';
   animation: dots 1.2s steps(4, end) infinite;

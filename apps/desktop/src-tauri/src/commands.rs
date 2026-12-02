@@ -78,9 +78,13 @@ pub fn hide_settings_window(app: AppHandle) -> Result<(), String> {
 }
 
 /// 系统 TTS 播放单词（Windows SAPI / 平台原生）
+/// 朗读要等子进程跑完，用 spawn_blocking 挪到阻塞线程池，
+/// 否则会占住异步运行时的工作线程，拖慢同步、搜索等其他命令。
 #[tauri::command]
 pub async fn speak_text(text: String) -> Result<(), String> {
-    tts::speak(&text)
+    tauri::async_runtime::spawn_blocking(move || tts::speak(&text))
+        .await
+        .map_err(|e| format!("语音任务失败：{e}"))?
 }
 
 /// ============ 凭据存储 ============
