@@ -1,4 +1,4 @@
-# DeskEnglish 桌面英语
+# 桌面词点 · 每天扫一眼
 
 > 一款常驻桌面的背单词工具。单词卡片浮在桌面上，不打断你手头的事。
 
@@ -101,7 +101,7 @@
 
 到 [Releases](../../releases/latest) 页面下载最新版：
 
-- **`DeskEnglish_x.x.x_x64-setup.exe`** — 安装版（推荐）
+- **`桌面词点_x.x.x_x64-setup.exe`** — 安装版（推荐）
 - `desk-english.exe` — 便携版，不用安装，双击就能跑
 - `*.apk` — Android 版（目前只有基础界面，悬浮窗功能开发中）
 
