@@ -12,14 +12,14 @@
   margin: 0;
   padding: 0;
 
-  /* 主题色板：低饱和靛蓝主色 + 语义色 */
-  --brand: #4f46e5;
-  --brand-soft: #eef2ff;
-  --brand-text: #4338ca;
+  /* 主题色板：青柠绿主色 + 语义色 */
+  --brand: #4d7c0f;         /* 深绿：浅底上的强调色 / 进度条 / 按钮 */
+  --brand-soft: #ecfccb;    /* 浅绿底：标签 / 选中态 */
+  --brand-text: #3f6212;    /* 深绿文字：浅绿底上清晰 */
 
   --grade-again: #dc2626;   /* 重来 - 红 */
   --grade-hard: #d97706;    /* 困难 - 橙 */
-  --grade-good: #2563eb;    /* 良好 - 蓝 */
+  --grade-good: #65a30d;    /* 良好 - 黄绿 */
   --grade-easy: #059669;    /* 简单 - 绿 */
 
   --ink-1: #111827;         /* 主文字 */
@@ -55,7 +55,7 @@ html, body, #app {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  background: rgba(255, 255, 255, 0.94);
+  background: rgba(255, 255, 255, var(--card-alpha, 1));
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 12px 16px 10px;
@@ -97,16 +97,22 @@ html, body, #app {
 }
 .icon-btn-mini {
   -webkit-app-region: no-drag;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   background: transparent;
   color: var(--ink-4);
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1;
-  padding: 0 4px;
+  padding: 0;
   border-radius: 6px;
   cursor: pointer;
+  transition: color 0.15s, background 0.15s;
 }
-.icon-btn-mini:hover { color: var(--ink-2); background: #f3f4f6; }
+.icon-btn-mini:hover { color: var(--brand-text); background: var(--brand-soft); }
 
 /* 计数 + 上/下翻页：翻页只改浏览位置，不写评分 */
 .counter-group {
@@ -145,19 +151,24 @@ html, body, #app {
 }
 .drag-handle .menu-dots {
   -webkit-app-region: no-drag;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
   border: none;
   background: transparent;
   color: var(--ink-4);
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1;
-  padding: 0 2px;
+  padding: 0;
   border-radius: 6px;
   transition: color 0.15s, background 0.15s;
 }
 .drag-handle .menu-dots:hover {
-  color: var(--ink-2);
-  background: #f3f4f6;
+  color: var(--brand-text);
+  background: var(--brand-soft);
 }
 
 /* ---------- 主体：单词区（视觉焦点） ---------- */
@@ -197,20 +208,22 @@ html, body, #app {
   min-height: 18px;
 }
 
-/* 释义未展开时的轻提示 */
+/* 释义未展开：做成明确的浅绿按钮，一眼知道可点 */
 .reveal-hint {
-  margin-top: 16px;
+  margin-top: 14px;
   font-size: 12px;
-  color: var(--ink-4);
+  font-weight: 500;
+  color: var(--brand-text);
   cursor: pointer;
-  padding: 6px 14px;
-  border: 1px dashed var(--line);
+  padding: 7px 16px;
+  background: var(--brand-soft);
+  border: 1px solid transparent;
   border-radius: 20px;
   -webkit-app-region: no-drag;
-  transition: color 0.15s, border-color 0.15s;
+  transition: background 0.15s, border-color 0.15s;
 }
 .reveal-hint:hover {
-  color: var(--brand-text);
+  background: #ddf5a8;
   border-color: var(--brand);
 }
 
@@ -254,7 +267,7 @@ html, body, #app {
   font-size: 10px;
   font-weight: 600;
   color: var(--brand-text);
-  background: #e0e7ff;
+  background: var(--brand-soft);
   padding: 2px 7px;
   border-radius: 10px;
   margin-bottom: 6px;
@@ -386,7 +399,7 @@ html, body, #app {
 }
 .grade-btn.again { background: #fee2e2; color: var(--grade-again); }
 .grade-btn.hard  { background: #fef3c7; color: var(--grade-hard); }
-.grade-btn.good  { background: #dbeafe; color: var(--grade-good); }
+.grade-btn.good  { background: #ecfccb; color: var(--grade-good); }
 .grade-btn.easy  { background: #d1fae5; color: var(--grade-easy); }
 
 /* ---------- 底部状态栏：对用户友好，不暴露设备 ID ---------- */
@@ -568,7 +581,7 @@ html, body, #app {
 }
 .field:focus {
   border-color: var(--brand);
-  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.1);
+  box-shadow: 0 0 0 3px rgba(77, 124, 15, 0.16);
 }
 .field::placeholder { color: var(--ink-4); }
 
@@ -600,7 +613,7 @@ html, body, #app {
   margin-top: 4px;
   transition: background 0.15s;
 }
-.primary-btn:hover { background: #4338ca; }
+.primary-btn:hover { background: #3f6212; }
 
 .ghost-btn {
   width: 100%;
@@ -639,19 +652,24 @@ html, body, #app {
 }
 
 .overlay-note {
-  font-size: 11px;
-  color: var(--ink-4);
-  line-height: 1.6;
   margin-top: 12px;
-  text-align: center;
+  padding: 10px;
+  background: var(--brand-soft);
+  border-left: 3px solid var(--brand);
+  font-size: 13px;
+  color: var(--brand-text);
+  border-radius: 4px;
 }
 .overlay-status {
-  font-size: 11px;
-  color: var(--brand-text);
-  text-align: center;
-  min-height: 16px;
-  margin-top: 8px;
+  margin-top: 12px;
+  padding: 10px;
+  border-left: 3px solid var(--brand);
+  font-size: 13px;
+  border-radius: 4px;
 }
+.overlay-status.error { background: #fef2f2; border-left-color: #dc2626; color: #b91c1c; }
+.overlay-status.success { background: var(--brand-soft); color: var(--brand-text); }
+.overlay-status.info { background: #f3f4f6; color: var(--ink-2); }
 
 .account-chip {
   display: flex;
@@ -687,205 +705,73 @@ html, body, #app {
 }
 
 /* ============================================================
-   设置窗口（main）：普通系统窗口，白底、可滚动、可点击。
-   与浮窗完全分离，不参与点击穿透和命中检测。
+   AuthPanel 补充控件：登录浮层与设置页账号区共用。
+   输入框 / 按钮等基础控件已在上方定义，这里只放独有的开关与链接。
    ============================================================ */
-.settings-page {
-  width: 100vw;
-  height: 100vh;
-  box-sizing: border-box;
-  overflow-y: auto;
-  background: #f7f8fb;
-  color: var(--ink-1);
-  padding: 24px 28px 32px;
-  user-select: text;
-}
-.settings-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
-  margin-bottom: 8px;
-}
-.settings-header h2 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-}
-.settings-sub {
-  font-size: 11px;
-  color: var(--ink-4);
-}
-.settings-section {
-  background: #fff;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 16px 18px;
-  margin-top: 14px;
-}
-.settings-section h3 {
-  margin: 0 0 12px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-2);
-}
-.settings-line {
-  margin: 0 0 10px;
-  font-size: 12px;
-  color: var(--ink-3);
-}
-
-/* ===== 通用控件：设置窗口与浮窗共用，样式集中在全局，避免两处各写一份 ===== */
-
-.account-chip {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px;
-  background: white;
-  border-radius: 8px;
-  margin-bottom: 12px;
-}
-
-.avatar {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: #4f46e5;
-  color: white;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 600;
-  font-size: 18px;
-}
-
-.info .name {
-  font-weight: 600;
-  color: #1f2937;
-}
-
-.info .desc {
-  font-size: 13px;
-  color: #6b7280;
-}
-
 .auth-switch {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 12px;
   font-size: 14px;
-  color: #6b7280;
+  color: var(--ink-3);
 }
-
 .auth-switch button {
   background: none;
   border: none;
-  color: #4f46e5;
+  color: var(--brand);
   cursor: pointer;
   font-size: 14px;
 }
-
-.field {
-  width: 100%;
-  padding: 10px 12px;
-  border: 1px solid #d1d5db;
-  border-radius: 6px;
-  margin-bottom: 12px;
-  font-size: 14px;
-}
-
-.code-row {
-  display: flex;
-  gap: 8px;
-}
-
-.code-row .field {
-  flex: 1;
-  margin-bottom: 0;
-}
-
-.code-btn {
-  padding: 10px 16px;
-  background: #4f46e5;
-  color: white;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 14px;
-  white-space: nowrap;
-}
-
-.code-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.primary-btn {
-  width: 100%;
-  padding: 12px;
-  background: #4f46e5;
-  color: white;
-  border: none;
-  border-radius: 8px;
-  font-size: 15px;
-  font-weight: 600;
-  cursor: pointer;
-  margin-top: 12px;
-  transition: background 0.2s;
-}
-
-.primary-btn:hover {
-  background: #4338ca;
-}
-
-.ghost-btn {
-  width: 100%;
-  padding: 10px;
-  background: transparent;
-  border: 1px solid #d1d5db;
-  border-radius: 8px;
-  font-size: 14px;
-  cursor: pointer;
-  margin-top: 8px;
-  transition: all 0.2s;
-}
-
-.ghost-btn:hover {
-  background: #f3f4f6;
-  border-color: #9ca3af;
-}
-
 .mode-link {
   display: block;
   width: 100%;
   padding: 8px;
   background: none;
   border: none;
-  color: #4f46e5;
+  color: var(--brand);
   font-size: 13px;
   cursor: pointer;
   margin-top: 8px;
 }
 
-.overlay-note {
-  margin-top: 12px;
-  padding: 10px;
-  background: #eff6ff;
-  border-left: 3px solid #3b82f6;
-  font-size: 13px;
-  color: #1e40af;
-  border-radius: 4px;
+/* ---------- 横长形态：左侧单词、右侧操作区，高度压缩到 240 ----------
+   GradeBar 组件渲染为 .card 的两个兄弟节点（.tool-row / .grade-row），
+   用 grid 显式定位：进度条与拖拽条横跨顶部，状态栏横跨底部，
+   单词区占左列，GradeBar 的两个节点叠在右列同一格内（上下分布）。 */
+.card.wide {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 168px;
+  grid-template-rows: 3px auto minmax(0, 1fr) auto;
+  column-gap: 14px;
+  padding: 10px 14px 8px;
 }
 
-.overlay-status {
-  margin-top: 12px;
-  padding: 10px;
-  background: #fef3c7;
-  border-left: 3px solid #f59e0b;
-  font-size: 13px;
-  color: #92400e;
-  border-radius: 4px;
+.card.wide .progress-track { grid-column: 1 / -1; grid-row: 1; }
+.card.wide .drag-handle { grid-column: 1 / -1; grid-row: 2; }
+.card.wide .word-stage { grid-column: 1; grid-row: 3; padding: 0; justify-content: center; }
+.card.wide .done-state { grid-column: 1; grid-row: 3; }
+.card.wide .status-bar {
+  grid-column: 1 / -1; grid-row: 4; margin-top: 6px;
+  border-top: 1px solid var(--line); padding-top: 7px;
 }
+
+/* GradeBar 两个根节点都落在右列第 3 行，靠上/靠下分布避免重叠 */
+.card.wide > .tool-row,
+.card.wide > .grade-row {
+  grid-column: 2;
+  grid-row: 3;
+  min-height: 0;
+}
+.card.wide > .tool-row { align-self: center; }
+/* 右列只有 168px，4 个圆按钮已占满；快捷键提示会溢出成一小截，横版直接隐藏 */
+.card.wide > .tool-row .shortcut-hint,
+.card.wide > .tool-row .spacer { display: none; }
+.card.wide > .grade-row { align-self: end; flex-wrap: wrap; }
+
+/* 横版字号收敛，避免 240px 高度里溢出 */
+.card.wide .word { font-size: 32px; }
+.card.wide .phonetic { margin-top: 3px; font-size: 13px; }
+.card.wide .reveal-hint { margin-top: 10px; }
+.card.wide .definition-panel { margin-top: 8px; max-height: 92px; }
+.card.wide .definition-card { font-size: 13px; padding: 8px 10px; }

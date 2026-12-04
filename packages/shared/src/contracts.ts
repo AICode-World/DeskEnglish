@@ -31,7 +31,7 @@ export const VERIFY_CODE_ENABLED = false;
 /** 登录标识基础字段（邮箱或手机号至少一个，由上层 schema refine 保证） */
 export const identityFields = {
   email: z.string().email('邮箱格式不正确').optional(),
-  phone: z.string().regex(/^\+?[1-9]\d{6,14}$/, '手机号格式不正确').optional(),
+  phone: z.string().regex(/^1[3-9]\d{9}$/, '请输入 11 位中国大陆手机号').optional(),
 };
 
 /** 登录标识校验（单独使用时） */

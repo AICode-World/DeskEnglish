@@ -27,6 +27,7 @@ import {
   pingServer,
   restoreTokens,
   clearTokens,
+  submitFeedback,
 } from './api';
 import {
   runSync,
@@ -71,12 +72,12 @@ function closeSearch(): void {
   if (!isSettingsWindow) void reportHitRegions();
 }
 
-/** 卡片内浮层：词库切换 / 账号与同步 / 首次引导 */
+/** 卡片内浮层：词库切换 / 意见反馈 / 首次引导 */
 const showBooks = ref(false);
-const showAccount = ref(false);
 const showGuide = ref(false);
+const showFeedback = ref(false);
 
-type OverlayName = 'books' | 'account';
+type OverlayName = 'books' | 'feedback';
 
 function openOverlay(name: OverlayName): void {
   showGuide.value = false;
@@ -84,7 +85,7 @@ function openOverlay(name: OverlayName): void {
     showBooks.value = true;
     void loadAllBookStats();
   } else {
-    showAccount.value = true;
+    showFeedback.value = true;
   }
   // 浮层上的按钮同样需要命中区：临时关闭穿透
   if (!isSettingsWindow) void invoke('set_clickthrough', { on: false }).catch(() => {});
@@ -92,7 +93,7 @@ function openOverlay(name: OverlayName): void {
 
 function closeOverlay(name: OverlayName): void {
   if (name === 'books') showBooks.value = false;
-  else showAccount.value = false;
+  else showFeedback.value = false;
   if (!isSettingsWindow) void reportHitRegions();
 }
 
@@ -139,6 +140,103 @@ const isSettingsWindow = isMobile || appWindow.label === 'main';
 /** ============ UI 状态 ============ */
 const showDefinition = ref(false);
 
+/** 词卡形态：竖版 / 横版。横版只改 pet 窗口尺寸，设置窗口不受影响 */
+const isWide = ref(false);
+/** 词卡背景透明度 0.25~1，仅作用于浮窗卡片背景，文字始终保持清晰 */
+const cardAlpha = ref(1);
+
+/** 配置键：两个窗口共享 localStorage，改一处另一处通过 storage 事件即时同步 */
+const SHAPE_KEY = 'deskenglish.card-shape';
+const ALPHA_KEY = 'deskenglish.card-alpha';
+
+/** 从本地存储恢复形态与透明度偏好 */
+function readCardPrefs(): void {
+  try {
+    isWide.value = localStorage.getItem(SHAPE_KEY) === 'wide';
+    const raw = localStorage.getItem(ALPHA_KEY);
+    if (raw) {
+      const v = Number(raw);
+      if (v >= 0.25 && v <= 1) cardAlpha.value = v;
+    }
+  } catch {
+    // localStorage 不可用时用默认值，不影响使用
+  }
+}
+
+/** 切换形态：写共享存储 → 浮窗收到 storage 事件后同步窗口尺寸 */
+function toggleShape(): void {
+  isWide.value = !isWide.value;
+  try {
+    localStorage.setItem(SHAPE_KEY, isWide.value ? 'wide' : 'tall');
+  } catch {
+    /* 忽略存储失败，本窗口内仍生效 */
+  }
+  if (!isSettingsWindow) {
+    void invoke('set_pet_shape', { wide: isWide.value }).catch(() => {});
+  }
+}
+
+/** 调整透明度：写共享存储，浮窗通过 storage 事件即时生效 */
+function updateCardAlpha(value: number): void {
+  cardAlpha.value = value;
+  try {
+    localStorage.setItem(ALPHA_KEY, String(value));
+  } catch {
+    /* 忽略存储失败，本窗口内仍生效 */
+  }
+}
+
+/** 跨窗口同步：设置页改配置时，浮窗即时跟随 */
+function onCardPrefsStorage(e: StorageEvent): void {
+  if (e.key === SHAPE_KEY) {
+    isWide.value = e.newValue === 'wide';
+    if (!isSettingsWindow) {
+      void invoke('set_pet_shape', { wide: isWide.value }).catch(() => {});
+    }
+  } else if (e.key === ALPHA_KEY && e.newValue) {
+    const v = Number(e.newValue);
+    if (v >= 0.25 && v <= 1) cardAlpha.value = v;
+  }
+}
+
+/** 设置窗口当前显示的分区：左侧菜单点哪一页就只显示哪一页 */
+type SettingsTab = 'study' | 'ai' | 'account' | 'about';
+const SETTINGS_TAB_KEY = 'deskenglish.settings-tab';
+const activeSettingsTab = ref<SettingsTab>('study');
+
+function selectSettingsTab(tab: SettingsTab): void {
+  activeSettingsTab.value = tab;
+}
+
+/**
+ * 从浮窗跳到设置页的指定分区。
+ * 两个窗口各跑一份前端，状态不共享，所以用 localStorage 把目标分区传给设置窗口，
+ * 再由设置窗口的 storage 监听切换视图。
+ */
+async function focusSettingsTab(tab: SettingsTab): Promise<void> {
+  activeSettingsTab.value = tab;
+  if (!isSettingsWindow) {
+    try {
+      localStorage.setItem(SETTINGS_TAB_KEY, tab);
+    } catch {
+      // 隐私模式下 localStorage 可能不可用，退化成只打开窗口
+    }
+    await openSettingsWindow();
+  }
+}
+
+/** 设置窗口监听浮窗通过 localStorage 传来的分区切换请求 */
+function onSettingsTabStorage(e: StorageEvent): void {
+  if (e.key !== SETTINGS_TAB_KEY || !e.newValue) return;
+  if (!['study', 'ai', 'account', 'about'].includes(e.newValue)) return;
+  activeSettingsTab.value = e.newValue as SettingsTab;
+  try {
+    localStorage.removeItem(SETTINGS_TAB_KEY);
+  } catch {
+    // 清不掉也无害，下次进来仍是同一个分区
+  }
+}
+
 /** 服务端地址（设置页可改，供自建服务端的用户使用） */
 const apiBaseDraft = ref('');
 const serverCheck = ref<'idle' | 'checking' | 'ok' | 'fail'>('idle');
@@ -177,9 +275,29 @@ const {
   notify: (patch) => {
     if (patch.message !== undefined) status.value = patch.message;
     if (patch.warn !== undefined) statusWarn.value = patch.warn;
-    if (patch.detail !== undefined) statusDetail.value = patch.detail;
+    if (patch.detail !== undefined) setStatus(patch.detail);
   },
 });
+
+/** 自定义服务商才需要用户填接口地址，预设厂商用自带的地址 */
+const aiIsCustomProvider = computed(() => aiDraftProvider.value.startsWith('custom-'));
+
+/** AI 释义页当前模式：服务端额度 or 自带密钥表单 */
+const aiMode = ref<'server' | 'self'>('server');
+
+function switchAiMode(mode: 'server' | 'self'): void {
+  if (mode === aiMode.value) return;
+  if (mode === 'server' && aiConfig.value) {
+    void removeAiForm();
+  }
+  aiMode.value = mode;
+}
+
+/** 保存自带密钥后留在「我自己的模型」页，让状态与表单一致 */
+async function saveAiSettings(): Promise<void> {
+  await saveAiForm();
+  if (aiConfig.value) aiMode.value = 'self';
+}
 
 /** AI 可用状态：把内部检测结果翻译成用户能直接看懂的一句话 */
 const aiStateText = computed(() => {
@@ -197,6 +315,23 @@ const pinned = ref(true);
 const status = ref('准备中…');
 const statusWarn = ref(false);
 const statusDetail = ref('');
+const statusTone = ref<'info' | 'error' | 'success'>('info');
+
+/** Error 对象直接插值会带 "Error:" 前缀，用户不需要看这个 */
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** 统一设置账号提示：文案与语气一起改，避免失败后残留绿色/红色 */
+function setStatus(message: string, tone: 'info' | 'error' | 'success' = 'info'): void {
+  statusDetail.value = message;
+  statusTone.value = tone;
+}
+
+/** AuthPanel 前端校验未通过：直接显示原因，不发请求 */
+function onValidationError(message: string): void {
+  setStatus(message, 'error');
+}
 
 /** 验证码通道是否开放（服务商申请中时为 false，界面上不出现验证码入口） */
 const codeLoginEnabled = VERIFY_CODE_ENABLED;
@@ -233,6 +368,7 @@ onMounted(async () => {
 
     // 恢复本机 AI 配置：自带密钥时连登录都不需要，所以放在登录恢复之前
     await loadSavedConfig();
+    if (aiConfig.value) aiMode.value = 'self';
 
     // 加载可用词库：按学习难度排序，界面顺序不随 SQL 返回顺序变化
     availableBooks.value = sortBooks(await listBookTags());
@@ -270,6 +406,13 @@ onMounted(async () => {
 
     await loadWords();
 
+    // 恢复词卡形态与透明度，并监听另一个窗口的改动（两个窗口都执行）
+    readCardPrefs();
+    if (!isSettingsWindow && isWide.value) {
+      await invoke('set_pet_shape', { wide: true }).catch(() => {});
+    }
+    window.addEventListener('storage', onCardPrefsStorage);
+
     // 托盘菜单触发的事件（两个窗口都监听，避免只有浮窗在线时漏响应）
     unlisteners.push(
       await listen('tray-open-settings', () => {
@@ -281,9 +424,23 @@ onMounted(async () => {
         void doSync();
       })
     );
+    // 托盘「意见反馈」：设置窗口也能收到，但只在浮窗里弹反馈表单
+    unlisteners.push(
+      await listen('tray-feedback', () => {
+        if (!isSettingsWindow) void openFeedbackFromTray();
+      })
+    );
 
     // 设置窗口是普通窗口：不启动穿透、不抢焦点、不做自动同步
     if (isSettingsWindow) {
+      // 浮窗点「去配置」时写入目标分区，这里读取后切到对应菜单页
+      const requestedTab = localStorage.getItem(SETTINGS_TAB_KEY) as SettingsTab | null;
+      if (requestedTab && ['study', 'ai', 'account', 'about'].includes(requestedTab)) {
+        activeSettingsTab.value = requestedTab;
+        localStorage.removeItem(SETTINGS_TAB_KEY);
+      }
+      window.addEventListener('storage', onSettingsTabStorage);
+
       // 后台静默检查更新：只在设置窗口做，且不打扰用户学习。
       // 失败静默忽略（未配置 pubkey、离线等都属于正常情况）。
       void doCheckUpdate().catch(() => {});
@@ -322,7 +479,7 @@ onMounted(async () => {
     // 显示真实原因，避免用「请重启」掩盖可诊断的问题
     status.value = '初始化失败';
     statusWarn.value = true;
-    statusDetail.value = `本地数据加载失败：${err instanceof Error ? err.message : String(err)}`;
+    setStatus(`本地数据加载失败：${errorMessage(err)}`, 'error');
     console.error('[DeskEnglish] 初始化失败:', err);
   }
 });
@@ -331,6 +488,8 @@ onBeforeUnmount(() => {
   unlisteners.forEach((fn) => fn());
   window.removeEventListener('resize', reportHitRegions);
   window.removeEventListener('keydown', onKeydown);
+  window.removeEventListener('storage', onSettingsTabStorage);
+  window.removeEventListener('storage', onCardPrefsStorage);
   if (codeTimer) window.clearInterval(codeTimer);
   if (hitTimer) window.clearInterval(hitTimer);
   stopAutoSync?.();
@@ -345,7 +504,7 @@ onBeforeUnmount(() => {
 async function reportHitRegions(): Promise<void> {
   // 任一浮层铺满整窗：只报卡片矩形的话面板下半部分会被判定为空白而穿透，按钮点不动
   const overlayOpen =
-    showSearch.value || showBooks.value || showAccount.value || showGuide.value;
+    showSearch.value || showBooks.value || showGuide.value || showFeedback.value;
   const rect = overlayOpen
     ? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
     : cardRef.value?.getBoundingClientRect();
@@ -389,7 +548,7 @@ async function switchBook(tag: string) {
   await setCurrentBook(tag);
   index.value = 0;
   await loadWords();
-  statusDetail.value = `已切换到${getBookName(tag)}`;
+  setStatus(`已切换到${getBookName(tag)}`, 'success');
   // 从卡片浮层切换时收起列表；设置窗口里 showBooks 本就为 false
   showBooks.value = false;
   await nextTick();
@@ -470,7 +629,7 @@ async function updateDailyGoal(goal: number) {
   await setDailyGoal(goal);
   batchSize.value = goal;
   await loadWords(); // 重新加载以应用新目标
-  statusDetail.value = `每日目标已更新为 ${goal} 词`;
+  setStatus(`每日目标已更新为 ${goal} 词`, 'success');
 }
 
 function resetCardState(): void {
@@ -500,7 +659,7 @@ async function grade(g: 1 | 2 | 3 | 4): Promise<void> {
   } catch (err) {
     status.value = '本地保存失败，请重试';
     statusWarn.value = true;
-    statusDetail.value = String(err);
+    setStatus(errorMessage(err), 'error');
     console.error('[DeskEnglish] 保存复习事件失败:', err);
     return;
   }
@@ -522,6 +681,15 @@ async function restartRound(): Promise<void> {
   status.value = loginUserId.value ? '已登录' : '离线学习';
 }
 
+/** 纯浏览翻词：只移动位置，不写评分事件。回看/跳过用，不影响复习统计 */
+async function stepWord(delta: number): Promise<void> {
+  const next = index.value + delta;
+  if (next < 0 || next >= words.value.length) return;
+  index.value = next;
+  resetCardState();
+  await reportHitRegions();
+}
+
 /** 翻转释义：展开后卡片可点区域变化，立刻重报命中矩形 */
 async function flip(): Promise<void> {
   showDefinition.value = !showDefinition.value;
@@ -538,29 +706,25 @@ async function speak(): Promise<void> {
     if (statusWarn.value && status.value.startsWith('发音')) {
       status.value = loginUserId.value ? '已登录' : '离线学习';
       statusWarn.value = false;
-      statusDetail.value = '';
+      setStatus('');
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     status.value = '发音失败';
     statusWarn.value = true;
-    statusDetail.value = `系统语音出错：${detail}`;
+    setStatus(`系统语音出错：${detail}`, 'error');
     console.error('[DeskEnglish] TTS 失败:', err);
   }
 }
 
-/** 浮窗里点「去配置」：打开设置窗口的 AI 区块 */
+/** 浮窗里点「去配置」：打开设置窗口并切到 AI 分区 */
 async function goConfigureAi(): Promise<void> {
-  if (isSettingsWindow) {
-    document.getElementById('ai-settings')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    return;
-  }
-  await openSettingsWindow();
+  await focusSettingsTab('ai');
 }
 
-/** AI 区点「去登录」：滚到上面「账号与同步」区块 */
+/** AI 区点「去登录」：切到账号分区 */
 async function openAccountTab(): Promise<void> {
-  document.getElementById('account-settings')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  await focusSettingsTab('account');
 }
 
 /** 保存服务端地址并立即生效 */
@@ -570,7 +734,7 @@ async function saveApiBase(): Promise<void> {
   apiBaseDraft.value = next;
   if (next !== before) await setSetting('api_base', next);
   serverCheck.value = 'idle';
-  statusDetail.value = '服务端地址已保存';
+  setStatus('服务端地址已保存', 'success');
 }
 
 /** 检测服务端是否在线（只打 /health，不消耗 AI 配额） */
@@ -578,7 +742,7 @@ async function checkServer(): Promise<void> {
   serverCheck.value = 'checking';
   const ok = await pingServer();
   serverCheck.value = ok ? 'ok' : 'fail';
-  statusDetail.value = ok ? '服务端连接正常' : '暂时连不上服务端，请稍后再试';
+  setStatus(ok ? '服务端连接正常' : '暂时连不上服务端，请稍后再试', ok ? 'success' : 'error');
 }
 
 
@@ -594,12 +758,12 @@ async function doSync(): Promise<void> {
   try {
     const result = await runSync();
     status.value = '已同步 · 刚刚';
-    statusDetail.value = `上行 ${result.accepted} 条，更新 ${result.changed} 个词`;
+    setStatus(`上行 ${result.accepted} 条，更新 ${result.changed} 个词`, 'success');
     await loadWords();
   } catch (err) {
     status.value = '同步失败，点设置重试';
     statusWarn.value = true;
-    statusDetail.value = String(err);
+    setStatus(errorMessage(err), 'error');
   }
 }
 
@@ -622,6 +786,9 @@ function onKeydown(e: KeyboardEvent): void {
   } else if (e.code === 'Space') {
     e.preventDefault();
     flip();
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault();
+    void stepWord(e.key === 'ArrowLeft' ? -1 : 1);
   } else if (e.key.toLowerCase() === 's') {
     void speak();
   }
@@ -639,14 +806,14 @@ async function doSendCode(target: string, scene: 'login' | 'register'): Promise<
       channel: isEmail ? 'email' : 'sms',
       scene,
     });
-    statusDetail.value = '验证码已发送，5 分钟内有效';
+    setStatus('验证码已发送，5 分钟内有效', 'success');
     codeCooldown.value = 60;
     codeTimer = window.setInterval(() => {
       codeCooldown.value -= 1;
       if (codeCooldown.value <= 0 && codeTimer) window.clearInterval(codeTimer);
     }, 1000);
   } catch (err) {
-    statusDetail.value = `发送失败：${err}`;
+    setStatus(`发送失败：${errorMessage(err)}`, 'error');
   } finally {
     codeSending.value = false;
   }
@@ -676,10 +843,11 @@ async function doLogin(payload: LoginPayload): Promise<void> {
     setCurrentUser(res.user.id);
     status.value = '已登录 · 正在同步…';
     statusWarn.value = false;
+    setStatus(payload.registering ? '注册成功，已自动登录' : '登录成功', 'success');
     await runSync().catch(() => {});
     await loadWords();
   } catch (err) {
-    statusDetail.value = `${payload.registering ? '注册' : '登录'}失败：${err}`;
+    setStatus(`${payload.registering ? '注册' : '登录'}失败：${errorMessage(err)}`, 'error');
   }
 }
 
@@ -701,8 +869,50 @@ function doLogout(): void {
   accountLabel.value = '';
   setCurrentUser(null);
   status.value = '已退出 · 离线学习';
-  statusDetail.value = '';
+  setStatus('');
   void loadWords();
+}
+
+/** ============ 意见反馈 ============ */
+type FeedbackCategory = 'bug' | 'suggestion' | 'other';
+const feedbackCategory = ref<FeedbackCategory>('bug');
+const feedbackContent = ref('');
+const feedbackContact = ref('');
+const feedbackSending = ref(false);
+const feedbackMessage = ref('');
+
+/** 托盘点「意见反馈」：浮窗隐藏时先唤回，再弹出反馈浮层 */
+async function openFeedbackFromTray(): Promise<void> {
+  if (!isSettingsWindow) {
+    await invoke('show_pet_window').catch(() => {});
+  }
+  openOverlay('feedback');
+}
+
+async function doSubmitFeedback(): Promise<void> {
+  const content = feedbackContent.value.trim();
+  if (content.length < 10) {
+    feedbackMessage.value = '请至少写 10 个字，方便我们定位问题';
+    return;
+  }
+  feedbackSending.value = true;
+  feedbackMessage.value = '';
+  try {
+    await submitFeedback({
+      category: feedbackCategory.value,
+      content,
+      contact: feedbackContact.value.trim() || undefined,
+      appVersion: appVersion.value || undefined,
+      currentBook: currentBook.value || undefined,
+    });
+    feedbackMessage.value = '已收到，谢谢你的反馈';
+    feedbackContent.value = '';
+    feedbackContact.value = '';
+  } catch (err) {
+    feedbackMessage.value = `提交失败：${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    feedbackSending.value = false;
+  }
 }
 
 /** 隐藏当前所在窗口：浮窗隐藏到托盘，设置窗口则关闭 */
@@ -769,236 +979,410 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
 </script>
 
 <template>
-  <!-- ===== 设置窗口：普通窗口，有系统边框，可正常点击/移动/关闭 ===== -->
-  <div v-if="isSettingsWindow" class="settings-page">
-    <header class="settings-header">
-      <div class="header-row">
-        <div>
-          <h2>账号与设置</h2>
-          <span class="settings-sub">DeskEnglish · 桌面背单词</span>
-        </div>
+  <!-- ===== 设置窗口：左侧菜单 + 单页内容，普通系统窗口可正常点击/移动/关闭 ===== -->
+  <div v-if="isSettingsWindow" class="settings-shell">
+    <aside class="settings-rail">
+      <div class="rail-brand">
+        <span class="rail-mark">D</span>
+        <span class="rail-brand-text">
+          <b>桌面词点</b>
+          <small>DESK ENGLISH</small>
+        </span>
       </div>
-    </header>
 
-    <section class="settings-section">
-      <h3>学习进度</h3>
-      <p class="settings-line">本轮 {{ words.length }} 词 · 已复习 {{ index }} 词</p>
-      <button class="ghost-btn" @click="restartRound">重新开始本轮</button>
-    </section>
-
-    <section class="settings-section">
-      <h3>学习计划</h3>
-      <div class="goal-selector">
-        <span class="goal-label">每日新词：</span>
-        <div class="goal-options">
-          <button 
-            v-for="g in dailyGoals" 
-            :key="g"
-            :class="['goal-btn', { active: batchSize === g }]"
-            @click="updateDailyGoal(g)"
-          >
-            {{ g }}
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <section class="settings-section">
-      <h3>词库选择</h3>
-      <div class="book-grid">
-        <button 
-          v-for="book in availableBooks" 
-          :key="book"
-          :class="['book-card', { active: currentBook === book }]"
-          @click="switchBook(book)"
-        >
-          <div class="book-name">{{ getBookName(book) }}</div>
-          <div class="book-count">{{ bookStats[book]?.total || '—' }} 词</div>
-        </button>
-      </div>
-      <div class="book-hint">提示：点击词库卡片即可切换，学习进度独立计算</div>
-    </section>
-
-    <section id="account-settings" class="settings-section">
-      <h3>账号与同步</h3>
-      <AuthPanel
-        :user-id="loginUserId"
-        :account-label="accountLabel"
-        :status-detail="statusDetail"
-        :code-login-enabled="codeLoginEnabled"
-        :code-sending="codeSending"
-        :code-cooldown="codeCooldown"
-        @send-code="doSendCode"
-        @login="doLogin"
-        @logout="doLogout"
-        @sync="doSync"
-      />
-    </section>
-
-    <!-- AI 释义：给用户看状态，不给用户看运维细节 -->
-    <section id="ai-settings" class="settings-section">
-      <h3>AI 释义</h3>
-      <p class="settings-line">
-        在单词卡上点 AI 图标，就能看到这个词的中文解释和例句。
-      </p>
-
-      <div class="ai-status-row">
-        <span class="ai-status-label">当前状态</span>
-        <span class="ai-status-value" :class="{ muted: !loginUserId && !aiConfig }">{{ aiStateText }}</span>
+      <nav class="rail-nav" aria-label="设置分类">
         <button
-          v-if="!aiConfig"
-          class="ghost-btn inline"
-          :disabled="serverCheck === 'checking'"
-          @click="checkServer"
+          :class="['rail-item', { active: activeSettingsTab === 'study' }]"
+          :aria-current="activeSettingsTab === 'study' ? 'page' : undefined"
+          @click="selectSettingsTab('study')"
         >
-          {{ serverCheck === 'checking' ? '检测中…' : '重新检测' }}
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>学习计划</span>
         </button>
-      </div>
+        <button
+          :class="['rail-item', { active: activeSettingsTab === 'ai' }]"
+          :aria-current="activeSettingsTab === 'ai' ? 'page' : undefined"
+          @click="selectSettingsTab('ai')"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9L12 3z"/><path d="M19 17l.7 2.3L22 20l-2.3.7L19 23l-.7-2.3L16 20l2.3-.7L19 17z"/></svg>
+          <span>AI 释义</span>
+        </button>
+        <button
+          :class="['rail-item', { active: activeSettingsTab === 'account' }]"
+          :aria-current="activeSettingsTab === 'account' ? 'page' : undefined"
+          @click="selectSettingsTab('account')"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+          <span>账号同步</span>
+        </button>
+        <button
+          :class="['rail-item', { active: activeSettingsTab === 'about' }]"
+          :aria-current="activeSettingsTab === 'about' ? 'page' : undefined"
+          @click="selectSettingsTab('about')"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>
+          <span>关于</span>
+        </button>
+      </nav>
 
-      <button v-if="!loginUserId && !aiConfig" class="mode-link" @click="openAccountTab">
-        去登录以使用服务端额度
-      </button>
+      <div class="rail-foot"><span class="rail-dot"></span><span>离线可用 · 记录存本机</span></div>
+    </aside>
 
-      <!-- 自带密钥：不想登录、或想用自己的模型时走这条 -->
-      <div class="ai-config">
-        <p class="settings-line muted">
-          也可以直接填自己的模型密钥：AI 释义由你的账号直接请求厂商，不经过本项目的服务端。
-        </p>
+    <main class="settings-main">
+      <!-- 学习计划 -->
+      <section v-show="activeSettingsTab === 'study'" class="settings-view" aria-label="学习计划">
+        <header class="view-head">
+          <h1>学习计划</h1>
+          <p>决定每天背多少、背哪一本。</p>
+        </header>
 
-        <label class="settings-label" for="ai-provider">模型服务商</label>
-        <select id="ai-provider" v-model="aiDraftProvider" class="field" @change="onAiProviderChange">
-          <option v-for="p in AI_PROVIDERS" :key="p.id" :value="p.id">{{ p.label }}</option>
-        </select>
-        <p class="settings-line muted">{{ aiDraftPreset.hint }}</p>
-
-        <label class="settings-label" for="ai-key">API Key</label>
-        <div class="api-base-row">
-          <input
-            id="ai-key"
-            v-model="aiDraftKey"
-            class="field"
-            :type="aiShowKey ? 'text' : 'password'"
-            placeholder="粘贴厂商控制台生成的密钥"
-            autocomplete="off"
-            spellcheck="false"
-          />
-          <button class="ghost-btn inline" @click="aiShowKey = !aiShowKey">
-            {{ aiShowKey ? '隐藏' : '显示' }}
-          </button>
+        <div class="field-group">
+          <h2 class="group-title">每日新词</h2>
+          <div class="panel">
+            <div class="inline-row">
+              <div>
+                <div class="row-label">每天学习的新词数量</div>
+                <div class="row-desc">完成当天目标后继续复习，不计入新词</div>
+              </div>
+              <div class="step-group" role="group" aria-label="每日新词数量">
+                <button
+                  v-for="g in dailyGoals"
+                  :key="g"
+                  :class="['step-btn', { on: batchSize === g }]"
+                  :aria-pressed="batchSize === g"
+                  @click="updateDailyGoal(g)"
+                >{{ g }}</button>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <template v-if="aiDraftProvider === 'custom'">
-          <label class="settings-label" for="ai-base">接口地址</label>
-          <input
-            id="ai-base"
-            v-model="aiDraftBase"
-            class="field"
-            placeholder="https://api.example.com/v1"
-            spellcheck="false"
-          />
+        <div class="field-group">
+          <h2 class="group-title">词库</h2>
+          <div class="book-grid">
+            <button
+              v-for="book in availableBooks"
+              :key="book"
+              :class="['book-card', { on: currentBook === book }]"
+              :aria-pressed="currentBook === book"
+              @click="switchBook(book)"
+            >
+              <div class="book-name">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>
+                {{ getBookName(book) }}
+              </div>
+              <div class="book-count">{{ bookStats[book]?.total || '—' }} 词</div>
+            </button>
+          </div>
+          <p class="hint">切换词库不影响已学进度，每本独立计算。</p>
+        </div>
+
+        <div class="field-group">
+          <h2 class="group-title">卡片外观</h2>
+          <div class="panel appearance-panel">
+            <div class="inline-row">
+              <div>
+                <div class="row-label">卡片形态</div>
+                <div class="row-desc">竖版紧凑，横版更适合空白多的桌面</div>
+              </div>
+              <div class="segmented" role="group" aria-label="卡片形态">
+                <button :aria-pressed="!isWide" @click="isWide && toggleShape()">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="6" y="3" width="12" height="18" rx="2"/></svg>
+                  竖版
+                </button>
+                <button :aria-pressed="isWide" @click="!isWide && toggleShape()">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2"/></svg>
+                  横版
+                </button>
+              </div>
+            </div>
+            <div class="inline-row alpha-row">
+              <div>
+                <div class="row-label">卡片透明度</div>
+                <div class="row-desc">只影响卡片背景，文字始终清晰</div>
+              </div>
+              <div class="alpha-control">
+                <input
+                  type="range"
+                  min="0.25"
+                  max="1"
+                  step="0.05"
+                  :value="cardAlpha"
+                  aria-label="卡片透明度"
+                  @input="updateCardAlpha(Number(($event.target as HTMLInputElement).value))"
+                />
+                <span class="alpha-value">{{ Math.round(cardAlpha * 100) }}%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <h2 class="group-title">本轮进度</h2>
+          <div class="panel">
+            <div class="inline-row">
+              <div>
+                <div class="row-label">{{ words.length }} 词 · 已复习 {{ index }} 词</div>
+                <div class="row-desc">重新开始会重置本轮顺序，不删除记忆记录</div>
+              </div>
+              <button class="btn" @click="restartRound">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                重新开始
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- AI 释义 -->
+      <section v-show="activeSettingsTab === 'ai'" class="settings-view" aria-label="AI 释义">
+        <header class="view-head">
+          <h1>AI 释义</h1>
+          <p>在单词卡上点 AI 图标，就能看到这个词的中文解释和例句。</p>
+        </header>
+
+        <div class="field-group">
+          <div class="panel">
+            <div class="segmented" role="group" aria-label="释义方式">
+              <button :aria-pressed="aiMode === 'server'" @click="switchAiMode('server')">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+                服务端 · 推荐
+              </button>
+              <button :aria-pressed="aiMode === 'self'" @click="switchAiMode('self')">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.6 7.6a5 5 0 0 0-7.1 7.1l-2.2 2.2m2.2-2.2a5 5 0 0 1 7.1-7.1"/></svg>
+                我自己的模型
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 服务端模式 -->
+        <div v-if="aiMode === 'server'" class="field-group">
+          <div class="panel server-hero">
+            <span class="status-pill"><span class="status-dot"></span>{{ aiStateText }}</span>
+            <h3>直接用，不用填任何东西</h3>
+            <p>释义由服务端生成，额度由我们承担。首次使用需要登录一次。</p>
+            <div class="hero-actions">
+              <button v-if="!loginUserId" class="btn btn-primary" @click="openAccountTab">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>
+                去登录
+              </button>
+              <button class="btn" :disabled="serverCheck === 'checking'" @click="checkServer">
+                {{ serverCheck === 'checking' ? '检测中…' : '检测连接' }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 自带密钥模式 -->
+        <template v-else>
+          <div class="field-group">
+            <h2 class="group-title">选择模型</h2>
+            <div class="model-grid">
+              <button
+                v-for="p in AI_PROVIDERS"
+                :key="p.id"
+                :class="['model-card', { on: aiDraftProvider === p.id }]"
+                :aria-pressed="aiDraftProvider === p.id"
+                @click="aiDraftProvider = p.id; onAiProviderChange()"
+              >
+                <span class="model-glyph">{{ p.label.slice(0, 1).toUpperCase() }}</span>
+                <span class="model-text">
+                  <b>{{ p.label }}</b>
+                  <small>{{ p.protocol === 'anthropic' ? 'Anthropic 格式' : 'OpenAI 格式' }}</small>
+                </span>
+              </button>
+            </div>
+            <p class="hint">密钥只保存在这台电脑，不上传，也不参与同步。</p>
+          </div>
+
+          <div class="field-group">
+            <div class="panel">
+              <label class="field-label" for="ai-key">API Key</label>
+              <div class="input-with-btn">
+                <input
+                  id="ai-key"
+                  v-model="aiDraftKey"
+                  class="field mono"
+                  :type="aiShowKey ? 'text' : 'password'"
+                  placeholder="粘贴厂商控制台生成的密钥"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <button class="btn" @click="aiShowKey = !aiShowKey">{{ aiShowKey ? '隐藏' : '显示' }}</button>
+              </div>
+
+              <template v-if="aiIsCustomProvider">
+                <label class="field-label" for="ai-base">接口地址</label>
+                <input
+                  id="ai-base"
+                  v-model="aiDraftBase"
+                  class="field mono"
+                  placeholder="https://api.example.com/v1"
+                  spellcheck="false"
+                />
+              </template>
+
+              <label class="field-label" for="ai-model">模型名</label>
+              <input
+                id="ai-model"
+                v-model="aiDraftModel"
+                class="field mono"
+                placeholder="如 deepseek-chat / qwen-plus"
+                spellcheck="false"
+              />
+
+              <p class="hint">{{ aiDraftPreset.hint }}</p>
+
+              <div class="panel-actions">
+                <button class="btn btn-primary" @click="saveAiSettings">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
+                  保存配置
+                </button>
+                <button v-if="aiDraftPreset.keyUrl" class="link" @click="openProviderKeyPage">
+                  去 {{ aiDraftPreset.label }} 申请密钥 ↗
+                </button>
+              </div>
+            </div>
+          </div>
         </template>
 
-        <label class="settings-label" for="ai-model">模型名</label>
-        <input
-          id="ai-model"
-          v-model="aiDraftModel"
-          class="field"
-          placeholder="如 deepseek-chat / qwen-plus"
-          spellcheck="false"
-        />
+        <details class="advanced">
+          <summary>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+            高级 · 自建服务端地址
+          </summary>
+          <div class="panel">
+            <input
+              v-model="apiBaseDraft"
+              class="field mono"
+              placeholder="http://localhost:8787"
+              spellcheck="false"
+              aria-label="服务端地址"
+              @keyup.enter="saveApiBase"
+            />
+            <div class="panel-actions"><button class="btn" @click="saveApiBase">保存地址</button></div>
+            <p class="hint">只有自己部署了服务端才需要改这里，普通用户保持默认。</p>
+          </div>
+        </details>
+      </section>
 
-        <div class="ai-config-actions">
-          <button class="primary-btn" @click="saveAiForm">保存配置</button>
-          <button v-if="aiDraftPreset.keyUrl" class="mode-link" @click="openProviderKeyPage">
-            去 {{ aiDraftPreset.label }} 申请密钥
+      <!-- 账号同步 -->
+      <section v-show="activeSettingsTab === 'account'" class="settings-view" aria-label="账号同步">
+        <header class="view-head">
+          <h1>账号同步</h1>
+          <p>不登录也能背单词。登录只用于多设备同步和服务端 AI 额度。</p>
+        </header>
+
+        <div class="field-group">
+          <div class="panel narrow">
+            <AuthPanel
+              :user-id="loginUserId"
+              :account-label="accountLabel"
+              :status-detail="statusDetail"
+              :code-login-enabled="codeLoginEnabled"
+              :code-sending="codeSending"
+              :code-cooldown="codeCooldown"
+              :status-tone="statusTone"
+              @send-code="doSendCode"
+              @login="doLogin"
+              @logout="doLogout"
+              @sync="doSync"
+              @validation-error="onValidationError"
+            />
+            <p class="note">登录是可选的。不登录不影响背词、查词和自带密钥的 AI 释义。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 关于 -->
+      <section v-show="activeSettingsTab === 'about'" class="settings-view" aria-label="关于">
+        <header class="view-head">
+          <h1>关于</h1>
+          <p>版本、更新与卸载。</p>
+        </header>
+
+        <div class="field-group">
+          <div class="panel">
+            <div class="inline-row">
+              <div>
+                <div class="version-big">{{ appVersion || '—' }}</div>
+                <div class="about-stats">词库 v{{ seedVersion }} · {{ totalWords.toLocaleString() }} 词 · 词典 {{ dictCount.toLocaleString() }} 条</div>
+              </div>
+              <span class="status-pill"><span class="status-dot"></span>{{ updateStatus.kind === 'available' || updateStatus.kind === 'ready' ? '有新版本' : '已是最新版本' }}</span>
+            </div>
+            <div class="panel-actions">
+              <button
+                class="btn"
+                :disabled="updateStatus.kind === 'checking' || updateStatus.kind === 'downloading'"
+                @click="doCheckUpdate"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7L20 14"/><path d="M20 5v6h-6"/></svg>
+                {{
+                  updateStatus.kind === 'checking'
+                    ? '检查中…'
+                    : updateStatus.kind === 'downloading'
+                      ? `下载中 ${updateStatus.progress}%`
+                      : '检查更新'
+                }}
+              </button>
+              <button
+                v-if="updateStatus.kind === 'available' || updateStatus.kind === 'ready'"
+                class="btn btn-primary"
+                @click="doInstallUpdate"
+              >
+                {{ updateStatus.kind === 'ready' ? '正在重启…' : `更新到 ${updateStatus.version}` }}
+              </button>
+            </div>
+            <div v-if="updateMessage" class="update-msg" :class="updateMessageType">{{ updateMessage }}</div>
+          </div>
+        </div>
+
+        <div class="danger-zone">
+          <button class="btn btn-danger" @click="uninstallApp">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
+            卸载桌面词点
           </button>
-          <button v-if="aiConfig" class="mode-link" @click="removeAiForm">清除本机密钥</button>
         </div>
-
-        <p class="settings-line muted">
-          密钥只存在本机数据库，不上传服务端，也不参与同步。
-        </p>
-      </div>
-
-      <!-- 自建服务端等少数场景才需要改地址，默认收起 -->
-      <details class="settings-advanced">
-        <summary>高级设置</summary>
-        <label class="settings-label" for="api-base">服务端地址</label>
-        <div class="api-base-row">
-          <input
-            id="api-base"
-            v-model="apiBaseDraft"
-            class="field"
-            placeholder="http://localhost:8787"
-            spellcheck="false"
-            @keyup.enter="saveApiBase"
-          />
-          <button class="ghost-btn inline" @click="saveApiBase">保存</button>
-        </div>
-      </details>
-    </section>
-
-    <section class="settings-section">
-      <h3>版本与更新</h3>
-      <p class="settings-line">
-        当前版本 <b>{{ appVersion || '—' }}</b>
-        <span class="muted"> · 词库 v{{ seedVersion }}</span>
-      </p>
-      <p class="settings-line muted">
-        {{ totalWords.toLocaleString() }} 词 · 词典 {{ dictCount.toLocaleString() }} 条
-      </p>
-
-      <div class="update-row">
-        <button
-          class="ghost-btn"
-          :disabled="updateStatus.kind === 'checking' || updateStatus.kind === 'downloading'"
-          @click="doCheckUpdate"
-        >
-          {{
-            updateStatus.kind === 'checking'
-              ? '检查中…'
-              : updateStatus.kind === 'downloading'
-                ? `下载中 ${updateStatus.progress}%`
-                : '检查更新'
-          }}
-        </button>
-        <button
-          v-if="updateStatus.kind === 'available' || updateStatus.kind === 'ready'"
-          class="primary-btn update-install"
-          @click="doInstallUpdate"
-        >
-          {{ updateStatus.kind === 'ready' ? '正在重启…' : `更新到 ${updateStatus.version}` }}
-        </button>
-      </div>
-
-      <div v-if="updateMessage" class="update-msg" :class="updateMessageType">
-        {{ updateMessage }}
-      </div>
-
-      <div class="tray-hint">
-        更新会原地替换程序文件，学习记录不受影响，无需卸载重装
-      </div>
-
-      <div class="uninstall-row">
-        <button class="link-danger" @click="uninstallApp">卸载桌面词点</button>
-      </div>
-    </section>
-
+      </section>
+    </main>
   </div>
 
   <!-- ===== 浮窗：置顶、可穿透、可拖拽 ===== -->
   <div v-else class="float-window">
-    <div class="card" ref="cardRef">
+    <div
+      class="card"
+      :class="{ wide: isWide }"
+      :style="{ '--card-alpha': cardAlpha }"
+      ref="cardRef"
+    >
       <!-- 顶部进度 + 拖动条 -->
       <div class="progress-track"><div class="progress-fill" :style="{ width: progress + '%' }" /></div>
       <div class="drag-handle" @pointerdown="startWindowDrag">
-        <span class="counter">{{ current ? `${index + 1} / ${words.length}` : `0 / ${words.length}` }}</span>
+        <div class="counter-group">
+          <button class="nav-btn" :disabled="!current || index <= 0" @click="stepWord(-1)" title="上一个词 (←)">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 18-6-6 6-6" /></svg>
+          </button>
+          <span class="counter">{{ current ? `${index + 1} / ${words.length}` : `0 / ${words.length}` }}</span>
+          <button class="nav-btn" :disabled="!current || index >= words.length - 1" @click="stepWord(1)" title="下一个词 (→，无需评分)">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 18 6-6-6-6" /></svg>
+          </button>
+        </div>
         <div class="handle-actions">
           <button
             class="icon-btn-mini"
-            :class="{ 'is-active': showAccount }"
-            @click="openOverlay('account')"
-            title="登录 / 注册 / 同步"
+            @click="toggleShape"
+            :title="isWide ? '切回竖版卡片' : '切换为横长卡片'"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <rect v-if="isWide" x="7" y="3" width="10" height="18" rx="2" />
+              <rect v-else x="3" y="7" width="18" height="10" rx="2" />
+            </svg>
+          </button>
+          <button
+            class="icon-btn-mini"
+            @click="openAccountTab"
+            title="登录 / 同步（在设置窗口）"
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
           </button>
@@ -1035,7 +1419,7 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
               <!-- 失败：说明原因 + 给一个能走下去的按钮，而不是甩报错 -->
               <div v-if="aiError" class="ai-error">
                 <div class="ai-error-text">{{ aiError.message }}</div>
-                <button v-if="aiError.code === 'unauthorized'" class="ai-action" @click="openOverlay('account')">
+                <button v-if="aiError.code === 'unauthorized'" class="ai-action" @click="openAccountTab">
                   去登录
                 </button>
                 <button v-else-if="aiError.code === 'not-configured'" class="ai-action" @click="goConfigureAi">
@@ -1112,27 +1496,37 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
       </div>
     </div>
 
-    <!-- 账号与同步浮层：入口就在卡片右上角，不必再进设置窗口 -->
-    <div v-if="showAccount" class="panel-overlay" @click.self="closeOverlay('account')">
-      <div class="panel-card account-card">
+    <!-- 意见反馈浮层：从托盘菜单唤起 -->
+    <div v-if="showFeedback" class="panel-overlay" @click.self="closeOverlay('feedback')">
+      <div class="panel-card feedback-card">
         <div class="panel-head">
-          <span>账号与同步</span>
-          <button class="panel-close" title="关闭" @click="closeOverlay('account')">×</button>
+          <span>意见反馈</span>
+          <button class="panel-close" title="关闭" @click="closeOverlay('feedback')">×</button>
         </div>
-
-        <AuthPanel
-          :user-id="loginUserId"
-          :account-label="accountLabel"
-          :status-detail="statusDetail"
-          :code-login-enabled="codeLoginEnabled"
-          :code-sending="codeSending"
-          :code-cooldown="codeCooldown"
-          @send-code="doSendCode"
-          @login="doLogin"
-          @logout="doLogout"
-          @sync="doSync"
+        <div class="feedback-cats" role="group" aria-label="反馈类型">
+          <button
+            v-for="cat in ([['bug', '问题'], ['suggestion', '建议'], ['other', '其他']] as const)"
+            :key="cat[0]"
+            :class="['feedback-cat', { on: feedbackCategory === cat[0] }]"
+            :aria-pressed="feedbackCategory === cat[0]"
+            @click="feedbackCategory = cat[0]"
+          >{{ cat[1] }}</button>
+        </div>
+        <textarea
+          v-model="feedbackContent"
+          class="feedback-textarea"
+          placeholder="说下你遇到的问题或想加的功能，至少 10 个字"
+          rows="5"
         />
-        <button class="panel-settings-link" @click="openSettingsWindow">打开完整设置窗口</button>
+        <input
+          v-model="feedbackContact"
+          class="feedback-contact"
+          placeholder="联系方式（选填，方便我们回你）"
+        />
+        <button class="feedback-submit" :disabled="feedbackSending" @click="doSubmitFeedback">
+          {{ feedbackSending ? '提交中…' : '提交反馈' }}
+        </button>
+        <p v-if="feedbackMessage" class="feedback-msg">{{ feedbackMessage }}</p>
       </div>
     </div>
 
@@ -1156,324 +1550,354 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
 </template>
 
 <style scoped>
-/* ===== 设置窗口样式 ===== */
-.settings-page {
-  max-width: 600px;
-  margin: 0 auto;
-  padding: 24px;
-  background: white;
-  /* 全局 html/body 是 overflow:hidden（浮窗不能滚），
-     设置页必须自己撑出滚动条，否则下面的分区永远看不到 */
+/* ===== 设置窗口：深色底 + 青柠绿，左侧菜单 + 单页内容 ===== */
+.settings-shell {
+  --lime: #DAFA9C;
+  --lime-soft: rgba(218, 250, 156, 0.10);
+  --line: rgba(218, 250, 156, 0.14);
+  --line-soft: rgba(218, 250, 156, 0.08);
+  --rail: #121410;
+  --panel: #191C16;
+  --panel-2: #20241C;
+  --surface: #0F0F0F;
+  --text: #F3F5EE;
+  --text-2: #AEB6A2;
+  --text-3: #7E8777;
+  --danger: #EDA78F;
+
+  width: 100vw;
   height: 100vh;
-  box-sizing: border-box;
-  overflow-y: auto;
-}
-
-.settings-header {
-  margin-bottom: 24px;
-  border-bottom: 2px solid #e5e7eb;
-  padding-bottom: 16px;
-}
-
-.settings-header h2 {
-  margin: 0 0 4px 0;
-  color: #1f2937;
-}
-
-.header-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.settings-sub {
+  display: grid;
+  grid-template-columns: 216px 1fr;
+  background: var(--panel);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   font-size: 14px;
-  color: #6b7280;
+  line-height: 1.6;
+  box-sizing: border-box;
+  overflow: hidden;
+  user-select: text;
+}
+@media (max-width: 720px) {
+  .settings-shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
 }
 
-/* AI 释义配置 */
-.settings-label {
-  display: block;
-  margin: 12px 0 6px;
-  font-size: 13px;
-  font-weight: 500;
-  color: #4b5563;
-}
-
-.api-base-row {
+/* 左侧菜单 */
+.settings-rail {
+  background: var(--rail);
+  border-right: 1px solid var(--line-soft);
+  padding: 22px 14px 16px;
   display: flex;
-  gap: 8px;
-  align-items: center;
+  flex-direction: column;
+  min-height: 0;
+}
+.rail-brand { display: flex; align-items: center; gap: 10px; padding: 0 8px 20px; }
+.rail-mark {
+  width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;
+  background: var(--lime); color: #0F0F0F;
+  display: grid; place-items: center; font-weight: 800; font-size: 15px;
+}
+.rail-brand-text { display: flex; flex-direction: column; line-height: 1.25; }
+.rail-brand-text b { font-size: 13px; font-weight: 650; }
+.rail-brand-text small { font-size: 9px; letter-spacing: 0.06em; color: var(--text-3); }
+.rail-nav { display: flex; flex-direction: column; gap: 3px; }
+.rail-item {
+  appearance: none; border: 0; background: transparent; color: var(--text-2);
+  font: inherit; font-size: 13px; text-align: left;
+  padding: 10px 12px; border-radius: 9px; cursor: pointer;
+  display: flex; align-items: center; gap: 11px; position: relative;
+  transition: background 0.15s, color 0.15s;
+}
+.rail-item svg { width: 17px; height: 17px; color: var(--lime); flex-shrink: 0; opacity: 0.6; }
+.rail-item:hover { background: var(--lime-soft); color: var(--text); }
+.rail-item:hover svg { opacity: 1; }
+.rail-item.active { background: var(--lime-soft); color: var(--text); font-weight: 600; }
+.rail-item.active svg { opacity: 1; }
+.rail-item.active::before {
+  content: ""; position: absolute; left: 0; top: 9px; bottom: 9px;
+  width: 3px; border-radius: 0 3px 3px 0; background: var(--lime);
+}
+.rail-foot {
+  margin-top: auto; padding: 14px 12px 2px; border-top: 1px solid var(--line-soft);
+  font-size: 10.5px; color: var(--text-3); display: flex; align-items: center; gap: 7px;
+}
+.rail-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--lime); box-shadow: 0 0 8px var(--lime); }
+@media (max-width: 720px) {
+  .settings-rail { padding: 10px 12px; border-right: none; border-bottom: 1px solid var(--line-soft); }
+  .rail-brand { padding-bottom: 8px; }
+  .rail-nav { flex-direction: row; overflow-x: auto; gap: 4px; }
+  .rail-item { flex-shrink: 0; padding: 8px 10px; }
+  .rail-item.active::before { display: none; }
+  .rail-foot { display: none; }
 }
 
-.api-base-row .field {
-  flex: 1;
-  margin-bottom: 0;
+/* 右侧内容 */
+.settings-main { padding: 30px 34px 40px; overflow-y: auto; min-height: 0; }
+@media (max-width: 720px) { .settings-main { padding: 22px 18px 40px; } }
+.settings-view { max-width: 620px; }
+.view-head { margin-bottom: 22px; }
+.view-head h1 { margin: 0 0 5px; font-size: 20px; font-weight: 650; letter-spacing: -0.01em; color: var(--text); }
+.view-head p { margin: 0; color: var(--text-2); font-size: 12.5px; }
+.field-group { margin-bottom: 22px; }
+.group-title {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.09em;
+  color: var(--lime); margin: 0 0 10px;
+}
+.panel {
+  background: var(--panel-2); border: 1px solid var(--line-soft);
+  border-radius: 11px; padding: 16px 18px;
+}
+.panel.narrow { max-width: 430px; }
+.inline-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.inline-row + .inline-row { margin-top: 13px; }
+.row-label { font-size: 13px; color: var(--text); }
+.row-desc { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+.hint { font-size: 11.5px; color: var(--text-3); margin: 8px 0 0; }
+.note {
+  font-size: 11.5px; color: var(--text-2); background: var(--lime-soft);
+  border-left: 2px solid var(--lime); border-radius: 0 6px 6px 0;
+  padding: 9px 12px; margin: 16px 0 0;
 }
 
-.ghost-btn.inline {
-  width: auto;
-  margin-top: 0;
-  padding: 9px 14px;
-  white-space: nowrap;
+/* 分段控件 */
+.segmented { display: inline-flex; background: var(--surface); border-radius: 9px; padding: 3px; gap: 2px; }
+.segmented button {
+  appearance: none; border: 0; background: transparent; color: var(--text-2);
+  font: inherit; font-size: 12.5px; padding: 7px 14px; border-radius: 7px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; flex-shrink: 0;
+}
+.segmented button svg { width: 14px; height: 14px; color: var(--lime); flex-shrink: 0; }
+.segmented button[aria-pressed="true"] { background: var(--lime); color: #0F0F0F; font-weight: 650; }
+.segmented button[aria-pressed="true"] svg { color: #0F0F0F; }
+
+/* 每日目标 */
+.step-group { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.step-btn {
+  appearance: none; border: 1px solid var(--line); background: transparent; color: var(--text-2);
+  font: inherit; font-size: 13px; min-width: 42px; padding: 7px 10px; border-radius: 8px;
+  cursor: pointer; font-variant-numeric: tabular-nums;
+}
+.step-btn:hover { border-color: var(--lime); color: var(--text); }
+.step-btn.on { background: var(--lime); color: #0F0F0F; border-color: var(--lime); font-weight: 700; }
+
+/* 卡片外观：形态 + 透明度 */
+.appearance-panel { display: flex; flex-direction: column; gap: 16px; }
+.alpha-row { align-items: center; }
+.alpha-control { display: flex; align-items: center; gap: 10px; }
+.alpha-control input[type="range"] {
+  width: 140px; height: 4px; appearance: none; cursor: pointer;
+  background: var(--line); border-radius: 99px; outline: none;
+}
+.alpha-control input[type="range"]::-webkit-slider-thumb {
+  appearance: none; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--lime); border: 2px solid var(--panel-2); cursor: pointer;
+  box-shadow: 0 0 0 1px var(--lime);
+}
+.alpha-control input[type="range"]::-moz-range-thumb {
+  width: 12px; height: 12px; border-radius: 50%;
+  background: var(--lime); border: 2px solid var(--panel-2); cursor: pointer;
+}
+.alpha-value {
+  min-width: 38px; text-align: right; font-size: 12px; color: var(--lime);
+  font-variant-numeric: tabular-nums;
 }
 
-/* AI 状态行：一眼看清「能不能用」，而不是让用户自己对照检查项 */
-.ai-status-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 12px;
-  font-size: 13px;
+/* 词库卡片 */
+.book-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.book-card {
+  appearance: none; text-align: left; cursor: pointer; font: inherit;
+  border: 1px solid var(--line); border-radius: 9px; background: transparent;
+  color: var(--text); padding: 11px 13px;
+}
+.book-card:hover { border-color: var(--lime); }
+.book-card.on { border-color: var(--lime); background: var(--lime-soft); }
+.book-name { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 7px; }
+.book-name svg { width: 14px; height: 14px; color: var(--text-3); }
+.book-card.on .book-name svg { color: var(--lime); }
+.book-count { font-size: 11px; color: var(--text-3); margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+/* 服务商网格 */
+.model-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.model-card {
+  appearance: none; text-align: left; cursor: pointer; font: inherit;
+  background: transparent; border: 1px solid var(--line); border-radius: 9px;
+  padding: 10px 12px; color: var(--text); display: flex; align-items: center; gap: 10px;
+}
+.model-card:hover { border-color: var(--lime); }
+.model-card.on { border-color: var(--lime); background: var(--lime-soft); }
+.model-glyph {
+  width: 28px; height: 28px; border-radius: 7px; flex-shrink: 0;
+  background: var(--surface); border: 1px solid var(--line);
+  display: grid; place-items: center; color: var(--lime); font-size: 12px; font-weight: 750;
+}
+.model-card.on .model-glyph { background: var(--lime); color: #0F0F0F; border-color: var(--lime); }
+.model-text { display: flex; flex-direction: column; line-height: 1.35; }
+.model-text b { font-size: 12.5px; font-weight: 600; }
+.model-text small { font-size: 10px; color: var(--text-3); }
+
+/* 服务端状态卡 */
+.server-hero h3 { margin: 12px 0 4px; font-size: 15px; font-weight: 650; }
+.server-hero p { margin: 0; font-size: 12px; color: var(--text-2); }
+.status-pill {
+  display: inline-flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--lime);
+  background: var(--lime-soft); padding: 5px 10px; border-radius: 999px;
+}
+.status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--lime); }
+.hero-actions, .panel-actions { display: flex; gap: 9px; margin-top: 14px; flex-wrap: wrap; align-items: center; }
+
+/* 输入与按钮 */
+.field-label { display: block; font-size: 11.5px; color: var(--text-2); margin: 13px 0 6px; }
+.field-label:first-child { margin-top: 0; }
+.input-with-btn { display: flex; gap: 8px; }
+.input-with-btn .field { flex: 1; min-width: 0; }
+.field {
+  width: 100%; background: var(--surface); color: var(--text);
+  border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px;
+  font-size: 13px; outline: none; box-sizing: border-box; margin-bottom: 0;
+}
+.field:focus { border-color: var(--lime); }
+.field.mono { font-family: "SF Mono", "Cascadia Code", Consolas, monospace; font-size: 12px; }
+.field::placeholder { color: var(--text-3); }
+.btn {
+  appearance: none; border: 1px solid var(--line); background: transparent; color: var(--text);
+  font: inherit; font-size: 12.5px; padding: 8px 14px; border-radius: 8px; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap;
+}
+.btn:hover { border-color: var(--lime); }
+.btn svg { width: 14px; height: 14px; color: var(--lime); }
+.btn-primary { background: var(--lime); color: #0F0F0F; border-color: var(--lime); font-weight: 650; }
+.btn-primary:hover { background: #E6FFB8; border-color: #E6FFB8; }
+.btn-primary svg { color: #0F0F0F; }
+.btn-danger { color: var(--danger); border-color: rgba(237, 167, 143, 0.3); }
+.btn-danger svg { color: var(--danger); }
+.btn:disabled { opacity: 0.45; cursor: default; }
+.link {
+  appearance: none; border: 0; background: none; color: var(--lime);
+  font: inherit; font-size: 12.5px; cursor: pointer; padding: 0;
+  border-bottom: 1px solid transparent;
+}
+.link:hover { border-bottom-color: var(--lime); }
+
+/* 高级折叠 */
+.advanced { margin-top: 22px; }
+.advanced summary {
+  cursor: pointer; font-size: 12px; color: var(--text-2); list-style: none;
+  display: flex; align-items: center; gap: 7px; padding: 4px 0; user-select: none;
+}
+.advanced summary::-webkit-details-marker { display: none; }
+.advanced summary svg { width: 14px; height: 14px; color: var(--lime); transition: transform 0.15s; }
+.advanced[open] summary svg { transform: rotate(90deg); }
+.advanced .panel { margin-top: 10px; }
+
+/* 关于 */
+.version-big { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.about-stats { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+.update-msg {
+  font-size: 11.5px; color: var(--lime); margin-top: 12px;
+  display: flex; align-items: center; gap: 7px;
+}
+.update-msg.info { color: var(--text-2); }
+.update-msg.ok { color: var(--lime); }
+.update-msg.error { color: var(--danger); }
+.danger-zone { margin-top: 26px; padding-top: 16px; border-top: 1px solid var(--line-soft); }
+
+/* AuthPanel 是子组件，作用域样式需要用 :deep 覆盖全局浅色控件 */
+.settings-shell :deep(.field) {
+  background: var(--surface); color: var(--text); border-color: var(--line);
+  border-radius: 8px; font-size: 13px;
+}
+.settings-shell :deep(.field:focus) { border-color: var(--lime); }
+.settings-shell :deep(.primary-btn) {
+  background: var(--lime); color: #0F0F0F; border-color: var(--lime);
+  font-weight: 650; border-radius: 8px;
+}
+.settings-shell :deep(.primary-btn:hover) { background: #E6FFB8; }
+.settings-shell :deep(.ghost-btn) {
+  background: transparent; color: var(--text); border-color: var(--line); border-radius: 8px;
+}
+.settings-shell :deep(.ghost-btn:hover) { background: var(--lime-soft); border-color: var(--lime); }
+.settings-shell :deep(.mode-link) { color: var(--lime); }
+.settings-shell :deep(.auth-switch) { color: var(--text-2); }
+.settings-shell :deep(.auth-switch button) { color: var(--lime); }
+.settings-shell :deep(.code-btn) { background: var(--lime); color: #0F0F0F; border-radius: 8px; }
+.settings-shell :deep(.account-chip) { background: var(--surface); }
+.settings-shell :deep(.avatar) { background: var(--lime); color: #0F0F0F; border-radius: 50%; }
+.settings-shell :deep(.info .name) { color: var(--text); }
+.settings-shell :deep(.info .desc) { color: var(--text-3); }
+/* AuthPanel 自带的提示与本节说明重复，设置页只保留下面这条更准确的 */
+.settings-shell :deep(.overlay-note) { display: none; }
+.settings-shell :deep(.overlay-status.error) {
+  background: rgba(237, 167, 143, 0.10); border-left-color: var(--danger); color: var(--danger); border-radius: 0 6px 6px 0;
+}
+.settings-shell :deep(.overlay-status.success) {
+  background: var(--lime-soft); border-left-color: var(--lime); color: var(--lime); border-radius: 0 6px 6px 0;
+}
+.settings-shell :deep(.overlay-status.info) {
+  background: var(--lime-soft); border-left-color: var(--lime); color: var(--text-2); border-radius: 0 6px 6px 0;
 }
 
-.ai-status-label {
-  color: #6b7280;
+/* ===== 圆润舒适打磨：统一过渡、放大圆角、按压反馈 ===== */
+.settings-shell .panel,
+.settings-shell .rail-item,
+.settings-shell .btn,
+.settings-shell .step-btn,
+.settings-shell .book-card,
+.settings-shell .model-card,
+.settings-shell .segmented button,
+.settings-shell .field,
+.settings-shell :deep(.field),
+.settings-shell :deep(.primary-btn),
+.settings-shell :deep(.ghost-btn),
+.settings-shell .link {
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease,
+              box-shadow 0.18s ease, transform 0.12s ease;
 }
 
-.ai-status-value {
-  color: #047857;
-  font-weight: 600;
+/* 圆角整体放大一档，触感更柔和 */
+.settings-shell .panel { border-radius: 14px; padding: 18px 20px; }
+.settings-shell .rail-item { border-radius: 11px; }
+.settings-shell .btn,
+.settings-shell .step-btn,
+.settings-shell .field,
+.settings-shell :deep(.field),
+.settings-shell :deep(.primary-btn),
+.settings-shell :deep(.ghost-btn),
+.settings-shell :deep(.code-btn) { border-radius: 10px; }
+.settings-shell .book-card,
+.settings-shell .model-card { border-radius: 12px; padding: 13px 15px; }
+.settings-shell .segmented { border-radius: 11px; }
+.settings-shell .segmented button { border-radius: 8px; }
+
+/* 可点击元素按下时轻微回弹，给出明确的"点到了"反馈 */
+.settings-shell .btn:active:not(:disabled),
+.settings-shell .step-btn:active,
+.settings-shell .book-card:active,
+.settings-shell .model-card:active,
+.settings-shell .rail-item:active,
+.settings-shell .segmented button:active,
+.settings-shell :deep(.primary-btn:active:not(:disabled)),
+.settings-shell :deep(.ghost-btn:active),
+.settings-shell .link:active {
+  transform: scale(0.97);
 }
 
-.ai-status-value.muted {
-  color: #9ca3af;
-  font-weight: 400;
-}
-
-/* 自带密钥配置：与上方状态区分开，避免误以为是运维设置 */
-.ai-config {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px dashed #e5e7eb;
-}
-
-.ai-config .settings-label {
-  margin-top: 8px;
-}
-
-.ai-config-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  margin: 4px 0 12px;
-}
-
-/* 高级设置折叠：默认收起，不打扰普通用户 */
-.settings-advanced {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px dashed #e5e7eb;
-}
-
-.settings-advanced summary {
-  color: #6b7280;
-  font-size: 12px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.settings-advanced summary:hover {
-  color: #4f46e5;
-}
-
-.settings-advanced .settings-label {
-  margin-top: 12px;
-}
-
-.settings-section {
-  margin-bottom: 32px;
-  padding: 20px;
-  background: #f9fafb;
-  border-radius: 12px;
-}
-
-.settings-section h3 {
-  margin: 0 0 16px 0;
-  color: #374151;
-  font-size: 16px;
-}
-
-.settings-line {
-  margin: 8px 0;
-  color: #4b5563;
-}
-
-/* 每日目标选择器 */
-.goal-selector {
-  margin-top: 12px;
-}
-
-.goal-label {
-  display: block;
-  margin-bottom: 8px;
-  color: #4b5563;
-  font-weight: 500;
-}
-
-.goal-options {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.goal-btn {
-  padding: 8px 20px;
-  border: 2px solid #e5e7eb;
-  border-radius: 8px;
-  background: white;
-  cursor: pointer;
-  font-size: 15px;
-  font-weight: 500;
-  transition: all 0.2s;
-}
-
-.goal-btn:hover {
-  border-color: #4f46e5;
+/* 卡片类 hover 抬起，层次更轻便 */
+.settings-shell .book-card:hover,
+.settings-shell .model-card:hover {
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
   transform: translateY(-1px);
 }
+.settings-shell .book-card:active,
+.settings-shell .model-card:active { transform: translateY(0) scale(0.98); }
 
-.goal-btn.active {
-  background: #4f46e5;
-  color: white;
-  border-color: #4f46e5;
-}
+/* 面板内的行间距略微放松，减少拥挤感 */
+.settings-shell .inline-row + .inline-row { margin-top: 16px; }
+.settings-shell .field-group { margin-bottom: 26px; }
 
-/* 词库网格 */
-.book-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 12px;
-  margin-top: 12px;
-}
-
-.book-card {
-  padding: 16px 12px;
-  border: 2px solid #e5e7eb;
-  border-radius: 10px;
-  text-align: center;
-  cursor: pointer;
-  transition: all 0.2s;
-  background: white;
-}
-
-.book-card:hover {
-  border-color: #4f46e5;
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.15);
-}
-
-.book-card.active {
-  border-color: #4f46e5;
-  background: #eef2ff;
-  box-shadow: 0 2px 8px rgba(79, 70, 229, 0.2);
-}
-
-.book-name {
-  font-weight: 600;
-  margin-bottom: 6px;
-  color: #1f2937;
-  font-size: 14px;
-}
-
-.book-count {
-  font-size: 12px;
-  color: #6b7280;
-}
-
-.book-hint {
-  margin-top: 12px;
-  font-size: 13px;
-  color: #6b7280;
-  font-style: italic;
-}
-
-/* 卸载：低干扰的文字按钮，避免和日常操作抢注意力 */
-.uninstall-row {
-  margin-top: 14px;
-}
-
-.link-danger {
-  padding: 0;
-  border: none;
-  background: none;
-  color: #9ca3af;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.link-danger:hover {
-  color: #dc2626;
-  text-decoration: underline;
-}
-
-.tray-hint {
-  margin-top: 12px;
-  font-size: 13px;
-  color: #6b7280;
-  font-style: italic;
-}
-
-/* 版本与更新 */
-.muted {
-  color: #9ca3af;
-  font-size: 13px;
-}
-
-.update-row {
-  display: flex;
-  gap: 8px;
-  margin-top: 12px;
-  flex-wrap: wrap;
-}
-
-.update-row .ghost-btn {
-  margin-top: 0;
-  width: auto;
-  padding: 9px 18px;
-}
-
-.update-install {
-  margin-top: 0;
-  width: auto;
-  padding: 9px 18px;
-  flex: 0 0 auto;
-}
-
-.update-msg {
-  margin-top: 12px;
-  padding: 9px 12px;
-  border-radius: 6px;
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.update-msg.info {
-  background: #eff6ff;
-  border-left: 3px solid #3b82f6;
-  color: #1e40af;
-}
-
-.update-msg.ok {
-  background: #ecfdf5;
-  border-left: 3px solid #10b981;
-  color: #047857;
-}
-
-.update-msg.error {
-  background: #fef2f2;
-  border-left: 3px solid #dc2626;
-  color: #b91c1c;
-}
-
-.status-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.settings-shell :focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
+.settings-shell ::selection { background: var(--lime); color: #0F0F0F; }
+@media (prefers-reduced-motion: reduce) {
+  .settings-shell *, .settings-shell *::before, .settings-shell *::after { transition: none !important; animation: none !important; }
 }
 
 /* 词库入口：状态栏右侧的小胶囊 */
@@ -1495,9 +1919,9 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
 }
 
 .book-chip:hover {
-  border-color: #4f46e5;
-  color: #4f46e5;
-  background: #eef2ff;
+  border-color: var(--brand);
+  color: var(--brand-text);
+  background: var(--brand-soft);
 }
 
 .book-chip svg {
@@ -1532,10 +1956,6 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
   box-shadow: 0 20px 60px rgba(15, 23, 42, 0.28);
   display: flex;
   flex-direction: column;
-}
-
-.account-card {
-  overflow-y: auto;
 }
 
 .panel-head {
@@ -1587,19 +2007,6 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
   cursor: pointer;
 }
 
-.book-row:hover {
-  border-color: #4f46e5;
-  color: #4f46e5;
-  background: #eef2ff;
-}
-
-.book-row.active {
-  border-color: #4f46e5;
-  color: #4f46e5;
-  background: #eef2ff;
-  font-weight: 600;
-}
-
 .book-row-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1610,21 +2017,6 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
   flex-shrink: 0;
   font-size: 11px;
   color: #9ca3af;
-}
-
-.panel-settings-link {
-  width: 100%;
-  margin-top: 10px;
-  padding: 8px;
-  border: none;
-  background: none;
-  color: #4f46e5;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.panel-settings-link:hover {
-  text-decoration: underline;
 }
 
 /* 首次引导 */
@@ -1650,4 +2042,68 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
   line-height: 1.7;
   color: #4b5563;
 }
+
+/* ===== 浮层统一深色 + 青柠绿（覆盖上面浮窗的浅色控件） ===== */
+.panel-overlay {
+  --lime: #DAFA9C;
+  --lime-soft: rgba(218, 250, 156, 0.10);
+  --line: rgba(218, 250, 156, 0.14);
+  --surface: #0F0F0F;
+  --panel: #191C16;
+  --panel-2: #20241C;
+  --text: #F3F5EE;
+  --text-2: #AEB6A2;
+  --text-3: #7E8777;
+  --danger: #EDA78F;
+  background: rgba(15, 15, 15, 0.55);
+}
+
+.panel-card,
+.guide-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+}
+
+.panel-head { color: var(--text); }
+.panel-close { background: var(--panel-2); color: var(--text-2); }
+.panel-close:hover { background: var(--lime-soft); color: var(--lime); }
+.guide-title { color: var(--text); }
+.guide-list { color: var(--text-2); }
+
+.book-row { background: var(--panel-2); color: var(--text); }
+.book-row:hover,
+.book-row.active { border-color: var(--lime); color: var(--lime); background: var(--lime-soft); }
+.book-row-count { color: var(--text-3); }
+
+/* 意见反馈表单 */
+.feedback-card { max-height: 440px; }
+.feedback-cats { display: flex; gap: 6px; margin-bottom: 10px; }
+.feedback-cat {
+  flex: 1; padding: 7px 0; border: 1px solid var(--line); border-radius: 8px;
+  background: transparent; color: var(--text-2); font: inherit; font-size: 12.5px; cursor: pointer;
+}
+.feedback-cat:hover { border-color: var(--lime); color: var(--text); }
+.feedback-cat.on { background: var(--lime); color: #0F0F0F; border-color: var(--lime); font-weight: 650; }
+.feedback-textarea,
+.feedback-contact {
+  width: 100%; box-sizing: border-box; background: var(--surface); color: var(--text);
+  border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px;
+  font: inherit; font-size: 12.5px; outline: none; resize: vertical;
+}
+.feedback-textarea { margin-bottom: 8px; min-height: 92px; }
+.feedback-contact { margin-bottom: 12px; }
+.feedback-textarea:focus,
+.feedback-contact:focus { border-color: var(--lime); }
+.feedback-textarea::placeholder,
+.feedback-contact::placeholder { color: var(--text-3); }
+.feedback-submit {
+  width: 100%; padding: 9px; border: 1px solid var(--lime); border-radius: 8px;
+  background: var(--lime); color: #0F0F0F; font: inherit; font-size: 13px; font-weight: 650;
+  cursor: pointer;
+}
+.feedback-submit:hover { background: #E6FFB8; }
+.feedback-submit:disabled { opacity: 0.5; cursor: default; }
+.feedback-msg { margin: 9px 0 0; font-size: 11.5px; color: var(--lime); text-align: center; }
 </style>

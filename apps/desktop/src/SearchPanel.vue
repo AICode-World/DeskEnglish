@@ -317,9 +317,9 @@ onBeforeUnmount(() => {
 }
 
 .chip:hover {
-  border-color: #4f46e5;
-  color: #4f46e5;
-  background: #eef2ff;
+  border-color: var(--brand);
+  color: var(--brand-text);
+  background: var(--brand-soft);
 }
 
 .result-item {
@@ -330,8 +330,8 @@ onBeforeUnmount(() => {
 }
 
 .result-item.active {
-  background: #eef2ff;
-  border-left-color: #4f46e5;
+  background: var(--brand-soft);
+  border-left-color: var(--brand);
 }
 
 .result-main {
@@ -356,8 +356,8 @@ onBeforeUnmount(() => {
   font-size: 11px;
   padding: 1px 7px;
   border-radius: 4px;
-  background: #eef2ff;
-  color: #4338ca;
+  background: var(--brand-soft);
+  color: var(--brand-text);
   margin-left: auto;
 }
 

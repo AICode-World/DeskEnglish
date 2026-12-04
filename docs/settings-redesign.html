@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>桌面词点 · 设置</title>
+<style>
+  :root {
+    --ink:        #0F0F0F;
+    --rail:       #121410;
+    --panel:      #191C16;
+    --panel-2:    #20241C;
+    --line:       rgba(218, 250, 156, 0.14);
+    --line-soft:  rgba(218, 250, 156, 0.08);
+    --lime:       #DAFA9C;
+    --lime-soft:  rgba(218, 250, 156, 0.10);
+    --text:       #F3F5EE;
+    --text-2:     #AEB6A2;
+    --text-3:     #7E8777;
+    --danger:     #EDA78F;
+
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --mono: "SF Mono", "Cascadia Code", Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; min-height: 100%; }
+  body {
+    background: var(--ink);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    display: flex;
+    justify-content: center;
+    padding: 28px 20px;
+  }
+
+  /* ---------- 窗口外壳 ---------- */
+  .app {
+    width: 860px;
+    max-width: 100%;
+    height: 600px;
+    display: grid;
+    grid-template-columns: 216px 1fr;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+  }
+  @media (max-width: 720px) {
+    body { padding: 0; }
+    .app { width: 100%; height: 100vh; border: none; border-radius: 0; grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  }
+
+  /* ---------- 左侧菜单 ---------- */
+  .rail {
+    background: var(--rail);
+    border-right: 1px solid var(--line-soft);
+    padding: 22px 14px 16px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 8px 20px;
+  }
+  .brand-mark {
+    width: 30px; height: 30px;
+    border-radius: 8px;
+    background: var(--lime);
+    color: var(--ink);
+    display: grid; place-items: center;
+    font-weight: 800;
+    font-size: 15px;
+    flex-shrink: 0;
+  }
+  .brand-name { font-weight: 650; font-size: 14px; letter-spacing: 0.01em; }
+  .brand-sub { font-size: 10px; color: var(--text-3); letter-spacing: 0.04em; }
+
+  .nav { display: flex; flex-direction: column; gap: 3px; }
+  @media (max-width: 720px) {
+    .rail { padding: 12px; border-right: none; border-bottom: 1px solid var(--line-soft); }
+    .brand { padding-bottom: 10px; }
+    .nav { flex-direction: row; gap: 4px; overflow-x: auto; }
+    .nav-item { flex-shrink: 0; }
+  }
+  .nav-item {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    font-size: 13px;
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 9px;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    cursor: pointer;
+    position: relative;
+    transition: background 0.15s, color 0.15s;
+  }
+  .nav-item svg { width: 17px; height: 17px; color: var(--lime); flex-shrink: 0; opacity: 0.65; }
+  .nav-item:hover { background: var(--lime-soft); color: var(--text); }
+  .nav-item:hover svg { opacity: 1; }
+  .nav-item[aria-current="page"] {
+    background: var(--lime-soft);
+    color: var(--text);
+    font-weight: 600;
+  }
+  .nav-item[aria-current="page"] svg { opacity: 1; }
+  .nav-item[aria-current="page"]::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 9px; bottom: 9px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--lime);
+  }
+  .rail-foot {
+    margin-top: auto;
+    padding: 14px 12px 2px;
+    border-top: 1px solid var(--line-soft);
+    font-size: 11px;
+    color: var(--text-3);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .rail-foot .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--lime); box-shadow: 0 0 8px var(--lime); }
+  @media (max-width: 720px) { .rail-foot { display: none; } }
+
+  /* ---------- 右侧内容 ---------- */
+  .main { padding: 30px 34px; overflow-y: auto; min-height: 0; }
+  @media (max-width: 720px) { .main { padding: 22px 18px 40px; } }
+  .view { display: none; max-width: 560px; }
+  .view.active { display: block; animation: appear 0.22s ease-out; }
+  @keyframes appear { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+  @media (prefers-reduced-motion: reduce) {
+    .view.active { animation: none; }
+    * { transition: none !important; }
+  }
+
+  .view-head { margin-bottom: 22px; }
+  .view-head h1 { margin: 0 0 5px; font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+  .view-head p { margin: 0; color: var(--text-2); font-size: 12.5px; }
+
+  .group { margin-bottom: 22px; }
+  .group-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    color: var(--lime);
+    margin: 0 0 10px;
+    text-transform: none;
+  }
+  .card {
+    background: var(--panel-2);
+    border: 1px solid var(--line-soft);
+    border-radius: 11px;
+    padding: 16px 18px;
+  }
+  .card + .card { margin-top: 12px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+  .row + .row { margin-top: 13px; }
+  .row-label { font-size: 13px; }
+  .row-desc { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+
+  /* 分段控件 */
+  .segmented { display: inline-flex; background: var(--ink); border-radius: 9px; padding: 3px; gap: 2px; }
+  .seg {
+    appearance: none; border: 0; background: transparent; color: var(--text-2);
+    font: inherit; font-size: 12.5px; padding: 7px 14px; border-radius: 7px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .seg[aria-pressed="true"] { background: var(--lime); color: var(--ink); font-weight: 650; }
+  .seg svg { width: 14px; height: 14px; }
+
+  /* 目标数字 */
+  .steps { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+  .step {
+    appearance: none; border: 1px solid var(--line); background: transparent; color: var(--text-2);
+    font: inherit; font-size: 13px; min-width: 42px; padding: 7px 10px; border-radius: 8px; cursor: pointer;
+    font-variant-numeric: tabular-nums;
+  }
+  .step:hover { border-color: var(--lime); color: var(--text); }
+  .step.on { background: var(--lime); color: var(--ink); border-color: var(--lime); font-weight: 700; }
+
+  /* 词库卡片 */
+  .books { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .book {
+    appearance: none; text-align: left; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 9px; background: transparent;
+    color: var(--text); padding: 11px 13px; font: inherit;
+  }
+  .book:hover { border-color: var(--lime); }
+  .book.on { border-color: var(--lime); background: var(--lime-soft); }
+  .book-name { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 7px; }
+  .book.on .book-name svg { color: var(--lime); }
+  .book-name svg { width: 14px; height: 14px; color: var(--text-3); }
+  .book-count { font-size: 11px; color: var(--text-3); margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+  /* 通用按钮 */
+  .btn {
+    appearance: none; border: 1px solid var(--line); background: transparent; color: var(--text);
+    font: inherit; font-size: 12.5px; padding: 8px 14px; border-radius: 8px; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  }
+  .btn:hover { border-color: var(--lime); }
+  .btn svg { width: 14px; height: 14px; color: var(--lime); }
+  .btn-primary { background: var(--lime); color: var(--ink); border-color: var(--lime); font-weight: 650; }
+  .btn-primary:hover { background: #E6FFB8; border-color: #E6FFB8; }
+  .btn-primary svg { color: var(--ink); }
+  .btn-danger { color: var(--danger); border-color: rgba(237, 167, 143, 0.3); }
+  .btn-danger svg { color: var(--danger); }
+  .link {
+    appearance: none; border: 0; background: none; color: var(--lime);
+    font: inherit; font-size: 12.5px; cursor: pointer; padding: 0;
+    border-bottom: 1px solid transparent;
+  }
+  .link:hover { border-bottom-color: var(--lime); }
+
+  /* 输入 */
+  .field {
+    width: 100%; background: var(--ink); color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px;
+    padding: 9px 12px; font: inherit; font-size: 13px; outline: none;
+  }
+  .field:focus { border-color: var(--lime); }
+  .field.mono { font-family: var(--mono); font-size: 12px; }
+  .field::placeholder { color: var(--text-3); }
+  label.field-label { display: block; font-size: 11.5px; color: var(--text-2); margin: 13px 0 6px; }
+  label.field-label:first-child { margin-top: 0; }
+  .input-with-btn { display: flex; gap: 8px; }
+  .input-with-btn .field { flex: 1; min-width: 0; }
+
+  .hint { font-size: 11.5px; color: var(--text-3); margin: 8px 0 0; }
+  .note {
+    font-size: 11.5px; color: var(--text-2);
+    background: var(--lime-soft); border-left: 2px solid var(--lime);
+    border-radius: 0 6px 6px 0; padding: 9px 12px; margin: 0;
+  }
+
+  /* 服务商列表 */
+  .models { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .model {
+    appearance: none; text-align: left; cursor: pointer; font: inherit;
+    background: transparent; border: 1px solid var(--line); border-radius: 9px;
+    padding: 10px 12px; color: var(--text); display: flex; align-items: center; gap: 10px;
+  }
+  .model:hover { border-color: var(--lime); }
+  .model.on { border-color: var(--lime); background: var(--lime-soft); }
+  .model-glyph {
+    width: 28px; height: 28px; border-radius: 7px; flex-shrink: 0;
+    background: var(--ink); border: 1px solid var(--line);
+    display: grid; place-items: center; color: var(--lime);
+    font-size: 12px; font-weight: 750;
+  }
+  .model.on .model-glyph { background: var(--lime); color: var(--ink); border-color: var(--lime); }
+  .model-name { font-size: 12.5px; font-weight: 600; }
+  .model-tag { font-size: 10px; color: var(--text-3); margin-top: 1px; }
+
+  .server-hero { text-align: left; }
+  .server-hero h3 { margin: 0 0 4px; font-size: 15px; font-weight: 650; }
+  .server-hero p { margin: 0; font-size: 12px; color: var(--text-2); }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    font-size: 11.5px; color: var(--lime);
+    background: var(--lime-soft); padding: 5px 10px; border-radius: 999px;
+  }
+  .status-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--lime); }
+
+  .divider { height: 1px; background: var(--line-soft); margin: 20px 0; }
+
+  details.advanced summary {
+    cursor: pointer; font-size: 12px; color: var(--text-2); list-style: none;
+    display: flex; align-items: center; gap: 7px; padding: 4px 0;
+  }
+  details.advanced summary::-webkit-details-marker { display: none; }
+  details.advanced summary svg { width: 14px; height: 14px; color: var(--lime); transition: transform 0.15s; }
+  details.advanced[open] summary svg { transform: rotate(90deg); }
+  details.advanced .card { margin-top: 10px; }
+
+  /* 账号 */
+  .auth-card { max-width: 420px; }
+  .account-chip { display: flex; align-items: center; gap: 12px; }
+  .account-chip .avatar {
+    width: 38px; height: 38px; border-radius: 50%; flex-shrink: 0;
+    background: var(--lime); color: var(--ink); display: grid; place-items: center;
+    font-weight: 750; font-size: 16px;
+  }
+  .account-chip .name { font-weight: 600; font-size: 13px; }
+  .account-chip .desc { font-size: 11px; color: var(--text-3); }
+  .auth-actions { display: flex; flex-direction: column; gap: 9px; margin-top: 16px; }
+
+  /* 关于 */
+  .version-big { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .about-stats { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+  .update-msg { font-size: 11.5px; color: var(--lime); margin-top: 10px; display: flex; align-items: center; gap: 7px; }
+  .update-msg svg { width: 14px; height: 14px; color: var(--lime); }
+  .about-actions { display: flex; gap: 9px; margin-top: 14px; flex-wrap: wrap; }
+  .danger-zone { margin-top: 26px; padding-top: 16px; border-top: 1px solid var(--line-soft); }
+
+  /* 提示气泡 */
+  .toast {
+    position: fixed; bottom: 26px; left: 50%; transform: translate(-50%, 14px);
+    background: var(--lime); color: var(--ink); font-size: 12.5px; font-weight: 600;
+    padding: 10px 18px; border-radius: 9px; opacity: 0; pointer-events: none;
+    transition: opacity 0.2s, transform 0.2s; z-index: 50;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  :focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
+  ::selection { background: var(--lime); color: var(--ink); }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- 左侧菜单 -->
+  <aside class="rail">
+    <div class="brand">
+      <div class="brand-mark">D</div>
+      <div>
+        <div class="brand-name">桌面词点</div>
+        <div class="brand-sub">DESK ENGLISH</div>
+      </div>
+    </div>
+
+    <nav class="nav" aria-label="设置分类">
+      <button class="nav-item" data-view="study" aria-current="page">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span>学习计划</span>
+      </button>
+      <button class="nav-item" data-view="ai">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9L12 3z"/><path d="M19 17l.7 2.3L22 20l-2.3.7L19 23l-.7-2.3L16 20l2.3-.7L19 17z"/></svg>
+        <span>AI 释义</span>
+      </button>
+      <button class="nav-item" data-view="account">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+        <span>账号同步</span>
+      </button>
+      <button class="nav-item" data-view="about">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>
+        <span>关于</span>
+      </button>
+    </nav>
+
+    <div class="rail-foot"><span class="dot"></span><span>离线可用 · 学习记录存本机</span></div>
+  </aside>
+
+  <!-- 右侧内容 -->
+  <main class="main">
+
+    <!-- 学习计划 -->
+    <section class="view active" id="view-study" aria-label="学习计划">
+      <div class="view-head">
+        <h1>学习计划</h1>
+        <p>决定每天背多少、背哪一本。</p>
+      </div>
+
+      <div class="group">
+        <h2 class="group-title">每日新词</h2>
+        <div class="card">
+          <div class="row">
+            <div>
+              <div class="row-label">每天学习的新词数量</div>
+              <div class="row-desc">已完成当天目标后，继续复习不会计入新词</div>
+            </div>
+            <div class="steps" role="group" aria-label="每日新词数量">
+              <button class="step" aria-pressed="false">5</button>
+              <button class="step" aria-pressed="false">10</button>
+              <button class="step on" aria-pressed="true">20</button>
+              <button class="step" aria-pressed="false">30</button>
+              <button class="step" aria-pressed="false">50</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="group">
+        <h2 class="group-title">词库</h2>
+        <div class="books">
+          <button class="book on" aria-pressed="true">
+            <div class="book-name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>四级核心</div>
+            <div class="book-count">3,214 词</div>
+          </button>
+          <button class="book" aria-pressed="false">
+            <div class="book-name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>六级核心</div>
+            <div class="book-count">2,486 词</div>
+          </button>
+          <button class="book" aria-pressed="false">
+            <div class="book-name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>GRE 完整</div>
+            <div class="book-count">7,504 词</div>
+          </button>
+          <button class="book" aria-pressed="false">
+            <div class="book-name"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>考研英语</div>
+            <div class="book-count">4,120 词</div>
+          </button>
+        </div>
+        <p class="hint">切换词库不影响已学进度，每本独立计算。</p>
+      </div>
+
+      <div class="group">
+        <h2 class="group-title">本轮进度</h2>
+        <div class="card">
+          <div class="row">
+            <div>
+              <div class="row-label">20 词 · 已复习 7 词</div>
+              <div class="row-desc">重新开始会重置本轮顺序，不会删除记忆记录</div>
+            </div>
+            <button class="btn" id="restart-round">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+              重新开始
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- AI 释义 -->
+    <section class="view" id="view-ai" aria-label="AI 释义">
+      <div class="view-head">
+        <h1>AI 释义</h1>
+        <p>在单词卡上点 AI 图标，就能看到这个词的中文解释和例句。</p>
+      </div>
+
+      <div class="group">
+        <div class="card">
+          <div class="segmented" role="group" aria-label="释义方式">
+            <button class="seg" id="seg-server" aria-pressed="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+              服务端 · 推荐
+            </button>
+            <button class="seg" id="seg-self" aria-pressed="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.6 7.6a5 5 0 0 0-7.1 7.1l-2.2 2.2m2.2-2.2a5 5 0 0 1 7.1-7.1"/></svg>
+              我自己的模型
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 服务端 -->
+      <div class="group" id="panel-server">
+        <div class="card server-hero">
+          <div class="status-pill"><span class="dot"></span><span>已就绪 · 无需配置</span></div>
+          <h3 style="margin-top:12px">直接用，不用填任何东西</h3>
+          <p>释义由服务端生成，额度由我们承担。首次使用需要登录一次。</p>
+          <div style="margin-top:14px;display:flex;gap:9px;flex-wrap:wrap;align-items:center">
+            <button class="btn btn-primary" id="go-login">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>
+              去登录
+            </button>
+            <button class="btn" id="check-server">检测连接</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 自带密钥 -->
+      <div id="panel-self" hidden>
+        <div class="group">
+          <h2 class="group-title">选择模型</h2>
+          <div class="models">
+            <button class="model on" data-provider="deepseek" aria-pressed="true">
+              <span class="model-glyph">D</span>
+              <span><span class="model-name">DeepSeek</span><br><span class="model-tag">OpenAI 格式 · 中文好</span></span>
+            </button>
+            <button class="model" data-provider="qwen" aria-pressed="false">
+              <span class="model-glyph">Q</span>
+              <span><span class="model-name">通义千问</span><br><span class="model-tag">OpenAI 格式 · 阿里云</span></span>
+            </button>
+            <button class="model" data-provider="kimi" aria-pressed="false">
+              <span class="model-glyph">K</span>
+              <span><span class="model-name">Kimi</span><br><span class="model-tag">OpenAI 格式 · 月之暗面</span></span>
+            </button>
+            <button class="model" data-provider="glm" aria-pressed="false">
+              <span class="model-glyph">G</span>
+              <span><span class="model-name">智谱 GLM</span><br><span class="model-tag">OpenAI 格式 · 智谱 AI</span></span>
+            </button>
+            <button class="model" data-provider="openai" aria-pressed="false">
+              <span class="model-glyph">O</span>
+              <span><span class="model-name">OpenAI</span><br><span class="model-tag">OpenAI 格式 · 官方</span></span>
+            </button>
+            <button class="model" data-provider="anthropic" aria-pressed="false">
+              <span class="model-glyph">A</span>
+              <span><span class="model-name">Claude</span><br><span class="model-tag">Anthropic 格式</span></span>
+            </button>
+            <button class="model" data-provider="custom-openai" aria-pressed="false">
+              <span class="model-glyph">＋</span>
+              <span><span class="model-name">其他 OpenAI 兼容</span><br><span class="model-tag">自建 / 第三方中转</span></span>
+            </button>
+            <button class="model" data-provider="custom-anthropic" aria-pressed="false">
+              <span class="model-glyph">＋</span>
+              <span><span class="model-name">其他 Anthropic 兼容</span><br><span class="model-tag">自建 / 第三方中转</span></span>
+            </button>
+          </div>
+          <p class="hint">密钥只保存在这台电脑，不上传，也不参与同步。</p>
+        </div>
+
+        <div class="group">
+          <div class="card">
+            <label class="field-label" for="api-key">API Key</label>
+            <div class="input-with-btn">
+              <input class="field mono" id="api-key" type="password" placeholder="粘贴厂商控制台生成的密钥" autocomplete="off" spellcheck="false" />
+              <button class="btn" id="toggle-key" aria-label="显示密钥">显示</button>
+            </div>
+            <div id="custom-fields" hidden>
+              <label class="field-label" for="base-url">接口地址</label>
+              <input class="field mono" id="base-url" placeholder="https://api.example.com/v1" spellcheck="false" />
+            </div>
+            <label class="field-label" for="model-name">模型名</label>
+            <input class="field mono" id="model-name" value="deepseek-chat" spellcheck="false" />
+            <div style="display:flex;gap:9px;margin-top:16px;flex-wrap:wrap;align-items:center">
+              <button class="btn btn-primary" id="save-key">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
+                保存配置
+              </button>
+              <button class="link" id="get-key">去厂商控制台申请密钥 ↗</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <details class="advanced">
+        <summary>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+          高级 · 自建服务端地址
+        </summary>
+        <div class="card">
+          <input class="field mono" value="http://localhost:8787" spellcheck="false" aria-label="服务端地址" />
+          <p class="hint">只有自己部署了服务端才需要改这里，普通用户保持默认。</p>
+        </div>
+      </details>
+    </section>
+
+    <!-- 账号同步 -->
+    <section class="view" id="view-account" aria-label="账号同步">
+      <div class="view-head">
+        <h1>账号同步</h1>
+        <p>不登录也能背单词。登录只用于多设备同步和服务端 AI 额度。</p>
+      </div>
+      <div class="group">
+        <div class="card auth-card">
+          <div class="account-chip">
+            <div class="avatar">A</div>
+            <div>
+              <div class="name">账号未登录</div>
+              <div class="desc">学习记录暂时只保存在本机</div>
+            </div>
+          </div>
+          <label class="field-label" for="login-target">手机号或邮箱</label>
+          <input class="field" id="login-target" placeholder="手机号或邮箱" autocomplete="username" />
+          <label class="field-label" for="login-pass">密码</label>
+          <input class="field" id="login-pass" type="password" placeholder="密码" autocomplete="current-password" />
+          <div class="auth-actions">
+            <button class="btn btn-primary" id="do-login">登录</button>
+            <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+              <button class="link" id="to-register">没有账号？去注册</button>
+              <button class="link" id="to-code">改用验证码登录</button>
+            </div>
+          </div>
+          <p class="note" style="margin-top:16px">登录是可选的。不登录不影响背词、查词和自带密钥的 AI 释义。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 关于 -->
+    <section class="view" id="view-about" aria-label="关于">
+      <div class="view-head">
+        <h1>关于</h1>
+        <p>版本、更新与卸载。</p>
+      </div>
+
+      <div class="group">
+        <div class="card">
+          <div class="row">
+            <div>
+              <div class="version-big">1.0.1</div>
+              <div class="about-stats">词库 v2 · 45,906 词 · 词典 58,336 条</div>
+            </div>
+            <span class="status-pill"><span class="dot"></span><span>已是最新版本</span></span>
+          </div>
+          <div class="about-actions">
+            <button class="btn" id="check-update">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7L20 14"/><path d="M20 5v6h-6"/></svg>
+              检查更新
+            </button>
+          </div>
+          <p class="update-msg" id="update-msg" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+            已是最新版本，无需更新
+          </p>
+        </div>
+      </div>
+
+      <div class="danger-zone">
+        <button class="btn btn-danger" id="uninstall">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
+          卸载桌面词点
+        </button>
+        <p class="hint">卸载会一并清除本机学习记录；更新则不会。</p>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite">已保存</div>
+
+<script>
+(function () {
+  var toast = document.getElementById('toast');
+  var toastTimer;
+  function notify(msg) {
+    toast.textContent = msg;
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 1800);
+  }
+
+  // 菜单切换
+  var navItems = document.querySelectorAll('.nav-item');
+  var views = document.querySelectorAll('.view');
+  navItems.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var target = btn.getAttribute('data-view');
+      navItems.forEach(function (b) {
+        if (b === btn) b.setAttribute('aria-current', 'page');
+        else b.removeAttribute('aria-current');
+      });
+      views.forEach(function (v) { v.classList.toggle('active', v.id === 'view-' + target); });
+      document.querySelector('.main').scrollTop = 0;
+    });
+  });
+
+  // 数字选择
+  document.querySelectorAll('.steps').forEach(function (group) {
+    group.addEventListener('click', function (e) {
+      var btn = e.target.closest('.step');
+      if (!btn) return;
+      group.querySelectorAll('.step').forEach(function (b) {
+        var on = b === btn;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+      notify('每日新词已设为 ' + btn.textContent.trim());
+    });
+  });
+
+  // 词库选择
+  document.querySelectorAll('.books').forEach(function (group) {
+    group.addEventListener('click', function (e) {
+      var btn = e.target.closest('.book');
+      if (!btn) return;
+      group.querySelectorAll('.book').forEach(function (b) {
+        var on = b === btn;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+      notify('已切换词库：' + btn.querySelector('.book-name').textContent.trim());
+    });
+  });
+
+  // AI 分段切换
+  var segServer = document.getElementById('seg-server');
+  var segSelf = document.getElementById('seg-self');
+  var panelServer = document.getElementById('panel-server');
+  var panelSelf = document.getElementById('panel-self');
+  function setMode(self) {
+    segServer.setAttribute('aria-pressed', String(!self));
+    segSelf.setAttribute('aria-pressed', String(self));
+    panelServer.hidden = self;
+    panelSelf.hidden = !self;
+  }
+  segServer.addEventListener('click', function () { setMode(false); });
+  segSelf.addEventListener('click', function () { setMode(true); });
+
+  // 模型预设
+  var presets = {
+    deepseek:          { model: 'deepseek-chat',          base: '', protocol: 'openai',    keyUrl: 'https://platform.deepseek.com/api_keys' },
+    qwen:              { model: 'qwen-plus',              base: '', protocol: 'openai',    keyUrl: 'https://bailian.console.aliyun.com/' },
+    kimi:              { model: 'moonshot-v1-8k',         base: '', protocol: 'openai',    keyUrl: 'https://platform.moonshot.cn/console/api-keys' },
+    glm:               { model: 'glm-4-flash',            base: '', protocol: 'openai',    keyUrl: 'https://open.bigmodel.cn/usercenter/apikeys' },
+    openai:            { model: 'gpt-4o-mini',            base: '', protocol: 'openai',    keyUrl: 'https://platform.openai.com/api-keys' },
+    anthropic:         { model: 'claude-3-5-haiku-latest',base: '', protocol: 'anthropic', keyUrl: 'https://console.anthropic.com/settings/keys' },
+    'custom-openai':   { model: '', base: '', protocol: 'openai',    keyUrl: '' },
+    'custom-anthropic':{ model: '', base: '', protocol: 'anthropic', keyUrl: '' }
+  };
+  var currentPreset = presets.deepseek;
+  var customFields = document.getElementById('custom-fields');
+  var baseInput = document.getElementById('base-url');
+  var modelInput = document.getElementById('model-name');
+  var getKeyBtn = document.getElementById('get-key');
+
+  document.querySelectorAll('.model').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelectorAll('.model').forEach(function (b) {
+        var on = b === btn;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+      var id = btn.getAttribute('data-provider');
+      currentPreset = presets[id];
+      modelInput.value = currentPreset.model;
+      baseInput.value = currentPreset.base;
+      var isCustom = id.indexOf('custom-') === 0;
+      customFields.hidden = !isCustom;
+      getKeyBtn.hidden = !currentPreset.keyUrl;
+    });
+  });
+
+  // 密钥显隐
+  var keyInput = document.getElementById('api-key');
+  var toggleKey = document.getElementById('toggle-key');
+  toggleKey.addEventListener('click', function () {
+    var show = keyInput.type === 'password';
+    keyInput.type = show ? 'text' : 'password';
+    toggleKey.textContent = show ? '隐藏' : '显示';
+    toggleKey.setAttribute('aria-label', show ? '隐藏密钥' : '显示密钥');
+  });
+
+  document.getElementById('save-key').addEventListener('click', function () {
+    if (!keyInput.value.trim()) { notify('请先填 API Key'); keyInput.focus(); return; }
+    notify('配置已保存到本机');
+  });
+  getKeyBtn.addEventListener('click', function () { notify('正在打开厂商控制台…'); });
+
+  // 服务端 / 登录 / 更新
+  document.getElementById('check-server').addEventListener('click', function () { notify('正在检测服务端连接…'); });
+  document.getElementById('go-login').addEventListener('click', function () {
+    document.querySelector('.nav-item[data-view="account"]').click();
+  });
+  document.getElementById('restart-round').addEventListener('click', function () { notify('本轮已重新开始'); });
+  document.getElementById('do-login').addEventListener('click', function () { notify('正在登录…'); });
+  document.getElementById('to-register').addEventListener('click', function () { notify('切换到注册'); });
+  document.getElementById('to-code').addEventListener('click', function () { notify('切换到验证码登录'); });
+  document.getElementById('check-update').addEventListener('click', function () {
+    document.getElementById('update-msg').hidden = false;
+    notify('检查完成');
+  });
+  document.getElementById('uninstall').addEventListener('click', function () {
+    if (window.confirm('确定要卸载桌面词点吗？本机学习记录会一并清除。')) notify('已启动卸载程序');
+  });
+})();
+</script>
+</body>
+</html>

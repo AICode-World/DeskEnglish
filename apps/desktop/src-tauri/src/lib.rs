@@ -32,9 +32,6 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
-        // 全局快捷键仅桌面端可用：tauri-plugin-global-shortcut 在 Android/iOS 上
-        // 没有 Builder（会报 cannot find Builder in tauri_plugin_global_shortcut）。
-        builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
     }
 
     builder
@@ -67,12 +64,9 @@ pub fn run() {
             #[cfg(mobile)]
             let _ = app;
 
-            // 桌面端：系统托盘 + 全局快捷键（移动端无此概念）
+            // 桌面端：系统托盘（移动端无此概念）
             #[cfg(desktop)]
-            {
-                tray::build_tray(app)?;
-                tray::register_shortcuts(app)?;
-            }
+            tray::build_tray(app)?;
 
             // 前端就绪后显示窗口（visible:false 启动，不抢焦点）
             Ok(())
@@ -90,6 +84,7 @@ pub fn run() {
             commands::save_tokens,
             commands::load_tokens,
             commands::clear_tokens,
+            commands::set_pet_shape,
         ])
         .run(tauri::generate_context!())
         .expect("启动桌面词点失败");

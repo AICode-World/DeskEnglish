@@ -7,6 +7,8 @@
   "scripts": {
     "dev": "pnpm --filter @desk-english/desktop dev",
     "dev:server": "pnpm --filter @desk-english/server dev",
+    "tauri:dev": "pnpm --filter @desk-english/desktop tauri:dev",
+    "tauri:build": "pnpm --filter @desk-english/desktop tauri:build",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r --if-present test",

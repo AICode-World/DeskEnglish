@@ -138,7 +138,14 @@ async function request<T>(path: string, options: RequestInit = {}, retry = true)
   };
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
 
-  const response = await fetch(`${apiBase}${path}`, { ...options, headers });
+  let response: Response;
+  try {
+    response = await fetch(`${apiBase}${path}`, { ...options, headers });
+  } catch {
+    // fetch 抛的是 TypeError: Failed to fetch，用户看不懂也没法行动。
+    // 这里统一翻译成"连不上服务器"——所有走 request 的接口都受益。
+    throw new Error('连不上服务器，请检查网络或设置里的服务端地址');
+  }
 
   if (response.status === 401 && retry && refreshToken) {
     const refreshed = await doRefresh();

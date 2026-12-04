@@ -23,7 +23,7 @@ export const users = pgTable(
     id: text('id').primaryKey(),
     /** 邮箱地址，唯一，可作为登录标识 */
     email: text('email').unique(),
-    /** 手机号（E.164 格式），唯一，可作为登录标识 */
+    /** 手机号（中国大陆 11 位），唯一，可作为登录标识 */
     phone: text('phone').unique(),
     /** 密码哈希值（argon2/bcrypt），验证码登录用户可为空 */
     passwordHash: text('password_hash'),

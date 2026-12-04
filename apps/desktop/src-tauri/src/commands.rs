@@ -3,7 +3,7 @@
  */
 use crate::overlay::{self, HitRegion, HIT_REGIONS};
 use crate::tts;
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, LogicalSize, Size};
 
 /// 首次启动把内置词库导入运行时库（不覆盖已有复习数据）。
 /// 由前端 initDb() 显式调用，避免 setup 阶段的异步时序问题。
@@ -400,6 +400,19 @@ pub fn clear_tokens(app: AppHandle) -> Result<(), String> {
         std::fs::remove_file(path).map_err(|e| format!("清除凭据失败: {e}"))?;
     }
     Ok(())
+}
+
+/// 切换词卡浮窗形态：竖版 320x440 / 横版 480x240（逻辑像素，DPI 无关）。
+/// 只作用于 pet 窗口；尺寸变化后前端 resize 事件会重算命中区。
+#[tauri::command]
+pub fn set_pet_shape(window: WebviewWindow, wide: bool) -> Result<(), String> {
+    if window.label() != "pet" {
+        return Ok(());
+    }
+    let (w, h) = if wide { (480.0, 240.0) } else { (320.0, 440.0) };
+    window
+        .set_size(Size::Logical(LogicalSize::new(w, h)))
+        .map_err(|e| e.to_string())
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

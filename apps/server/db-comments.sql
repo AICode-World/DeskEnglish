@@ -8,7 +8,7 @@
 COMMENT ON TABLE english_study_users IS '用户表：支持邮箱/手机号 + 密码/验证码登录';
 COMMENT ON COLUMN english_study_users.id IS '用户唯一标识，UUID v4';
 COMMENT ON COLUMN english_study_users.email IS '邮箱地址，唯一，可作为登录标识';
-COMMENT ON COLUMN english_study_users.phone IS '手机号（E.164 格式），唯一，可作为登录标识';
+COMMENT ON COLUMN english_study_users.phone IS '手机号（中国大陆 11 位），唯一，可作为登录标识';
 COMMENT ON COLUMN english_study_users.password_hash IS '密码哈希值（argon2/bcrypt），验证码登录用户可为空';
 COMMENT ON COLUMN english_study_users.email_verified IS '邮箱是否已验证';
 COMMENT ON COLUMN english_study_users.phone_verified IS '手机号是否已验证';

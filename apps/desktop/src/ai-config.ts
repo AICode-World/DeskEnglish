@@ -7,7 +7,16 @@
 import { getSetting, setSetting } from './db';
 
 /** 服务商：server 表示「用服务端统一提供的额度」，其余为用户自带密钥 */
-export type AiProviderId = 'server' | 'deepseek' | 'qwen' | 'anthropic' | 'custom';
+export type AiProviderId =
+  | 'server'
+  | 'deepseek'
+  | 'qwen'
+  | 'kimi'
+  | 'glm'
+  | 'openai'
+  | 'anthropic'
+  | 'custom-openai'
+  | 'custom-anthropic';
 
 /** 直连服务商（不含 server） */
 export type AiDirectProviderId = Exclude<AiProviderId, 'server'>;
@@ -47,22 +56,58 @@ export const AI_PROVIDERS: AiProviderPreset[] = [
     hint: '阿里云百炼，兼容 OpenAI 格式，需先开通服务',
   },
   {
+    id: 'kimi',
+    label: 'Kimi',
+    protocol: 'openai',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    model: 'moonshot-v1-8k',
+    keyUrl: 'https://platform.moonshot.cn/console/api-keys',
+    hint: '月之暗面，兼容 OpenAI 格式，控制台创建密钥',
+  },
+  {
+    id: 'glm',
+    label: '智谱 GLM',
+    protocol: 'openai',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    model: 'glm-4-flash',
+    keyUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
+    hint: '智谱 AI，兼容 OpenAI 格式，有免费模型可用',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    protocol: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    keyUrl: 'https://platform.openai.com/api-keys',
+    hint: '官方接口，需绑定支付方式',
+  },
+  {
     id: 'anthropic',
-    label: 'Anthropic Claude',
+    label: 'Claude',
     protocol: 'anthropic',
     baseUrl: 'https://api.anthropic.com/v1',
     model: 'claude-3-5-haiku-latest',
     keyUrl: 'https://console.anthropic.com/settings/keys',
-    hint: '接口格式与 OpenAI 不同，已单独适配',
+    hint: 'Anthropic 官方，接口格式与 OpenAI 不同',
   },
   {
-    id: 'custom',
-    label: '自定义（OpenAI 兼容）',
+    id: 'custom-openai',
+    label: '其他 OpenAI 兼容',
     protocol: 'openai',
     baseUrl: '',
     model: '',
     keyUrl: '',
-    hint: 'Kimi、智谱、本地 Ollama 等，填兼容 OpenAI 的地址即可',
+    hint: '自建服务或第三方中转，填兼容 OpenAI 的地址',
+  },
+  {
+    id: 'custom-anthropic',
+    label: '其他 Anthropic 兼容',
+    protocol: 'anthropic',
+    baseUrl: '',
+    model: '',
+    keyUrl: '',
+    hint: '自建服务或第三方中转，填兼容 Anthropic Messages 的地址',
   },
 ];
 
@@ -90,7 +135,7 @@ export async function loadAiConfig(): Promise<AiLocalConfig | null> {
     const parsed = JSON.parse(raw) as Partial<AiLocalConfig>;
     if (!parsed.apiKey?.trim() || !parsed.baseUrl?.trim() || !parsed.model?.trim()) return null;
     return {
-      provider: parsed.provider ?? 'custom',
+      provider: parsed.provider ?? 'custom-openai',
       apiKey: parsed.apiKey.trim(),
       baseUrl: parsed.baseUrl.trim(),
       model: parsed.model.trim(),

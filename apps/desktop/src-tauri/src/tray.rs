@@ -1,8 +1,7 @@
 /**
- * 系统托盘与全局快捷键
+ * 系统托盘
  * 托盘左键：直接显示单词卡（用户的本能操作，不该再让用户进菜单找）
  * 托盘右键：弹出菜单（显示/隐藏、设置、反馈、同步、退出）
- * 全局快捷键：Ctrl+Shift+D 切换浮窗显示
  */
 use tauri::{
     image::Image,
@@ -10,7 +9,6 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     App, Emitter, Manager,
 };
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 /// 显示浮窗并抢焦点（被其他窗口盖住时也能回到最前）
 fn show_pet(app: &tauri::AppHandle) {
@@ -84,19 +82,5 @@ pub fn build_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(app)?;
 
-    Ok(())
-}
-
-/// 注册全局快捷键 Ctrl+Shift+D 切换浮窗
-pub fn register_shortcuts(app: &App) -> Result<(), Box<dyn std::error::Error>> {
-    let shortcut = app.global_shortcut();
-    shortcut.on_shortcut(
-        Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyD),
-        |app, _shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                toggle_pet(app);
-            }
-        },
-    )?;
     Ok(())
 }

@@ -21,6 +21,8 @@ const props = defineProps<{
   codeSending: boolean;
   /** 验证码重发倒计时（秒），大于 0 时按钮禁用 */
   codeCooldown: number;
+  /** 提示是成功还是失败，决定颜色 */
+  statusTone: 'info' | 'error' | 'success';
 }>();
 
 export interface LoginPayload {
@@ -34,6 +36,7 @@ const emit = defineEmits<{
   (e: 'login', payload: LoginPayload): void;
   (e: 'logout'): void;
   (e: 'sync'): void;
+  (e: 'validation-error', message: string): void;
 }>();
 
 const registering = ref(false);
@@ -61,16 +64,43 @@ function scene(): 'login' | 'register' {
   return registering.value ? 'register' : 'login';
 }
 
+/** 账号校验：按是否含 @ 走邮箱或手机号规则，与服务端契约保持一致 */
+function validateTarget(): string | null {
+  const value = target.value.trim();
+  if (!value) return '请输入手机号或邮箱';
+  if (value.includes('@')) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) ? null : '邮箱格式不正确，请检查后重试';
+  }
+  return /^1[3-9]\d{9}$/.test(value) ? null : '请输入 11 位中国大陆手机号';
+}
+
+/** 校验不通过就拦在前端，别让用户白等一次网络请求 */
+function fail(message: string): void {
+  emit('validation-error', message);
+}
+
 function onSendCode(): void {
+  const targetError = validateTarget();
+  if (targetError) return fail(targetError);
   emit('send-code', target.value.trim(), scene());
 }
 
 function onSubmit(): void {
-  const trimmed = target.value.trim();
-  if (!trimmed) return;
+  const targetError = validateTarget();
+  if (targetError) return fail(targetError);
+
+  const credential = mode.value === 'code' ? code.value.trim() : password.value;
+  if (mode.value === 'code') {
+    if (!/^\d{6}$/.test(credential)) return fail('验证码为 6 位数字');
+  } else if (!credential) {
+    return fail('请输入密码');
+  } else if (registering.value && credential.length < 8) {
+    return fail('密码至少 8 位');
+  }
+
   emit('login', {
-    target: trimmed,
-    credential: mode.value === 'code' ? { code: code.value } : { password: password.value },
+    target: target.value.trim(),
+    credential: mode.value === 'code' ? { code: credential } : { password: credential },
     registering: registering.value,
   });
 }
@@ -131,5 +161,5 @@ function onSubmit(): void {
     <div class="overlay-note">未登录也能背单词；登录后可用同步与 AI 释义。</div>
   </template>
 
-  <div v-if="props.statusDetail" class="overlay-status">{{ props.statusDetail }}</div>
+  <div v-if="props.statusDetail" class="overlay-status" :class="props.statusTone">{{ props.statusDetail }}</div>
 </template>

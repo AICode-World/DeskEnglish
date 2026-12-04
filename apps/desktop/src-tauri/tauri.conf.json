@@ -22,7 +22,7 @@
         "backgroundColor": "#00000000",
         "decorations": false,
         "shadow": false,
-        "resizable": false,
+        "resizable": true,
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "visible": false,
@@ -32,8 +32,8 @@
       {
         "label": "main",
         "title": "桌面词点 设置",
-        "width": 680,
-        "height": 640,
+        "width": 860,
+        "height": 600,
         "visible": false,
         "center": true
       }

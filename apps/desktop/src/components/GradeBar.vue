@@ -42,8 +42,8 @@ const emit = defineEmits<{
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     </button>
     <span class="spacer" />
-    <span class="shortcut-hint" v-if="showDefinition">按 1 2 3 4 评分</span>
-    <span class="shortcut-hint" v-else>Ctrl+F 搜词</span>
+    <span class="shortcut-hint" v-if="showDefinition">1234 评分 · ←→ 翻词</span>
+    <span class="shortcut-hint" v-else>←→ 翻词 · Ctrl+F 搜词</span>
   </div>
 
   <!-- 评分：主操作，色彩编码 -->
