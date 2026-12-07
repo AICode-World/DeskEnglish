@@ -402,7 +402,9 @@ jobs:
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-34" \
+            "platforms;android-36" \
             "build-tools;34.0.0" \
+            "build-tools;36.0.0" \
             "ndk;27.0.12077973" 2>&1 | grep -v "^\[" || true
 
           NDK_PATH="$ANDROID_HOME/ndk/27.0.12077973"
@@ -426,6 +428,20 @@ jobs:
 
       - name: 初始化 Android 工程
         run: pnpm --filter @desk-english/desktop tauri android init
+
+      # Tauri 新版插件（tauri-android / tauri-plugin-opener）及 androidx.activity 1.10.1
+      # 要求 compileSdk >= 36，而 init 生成的工程默认仍是 34，不修改会在
+      # checkUniversalReleaseAarMetadata 处报 AAR 元数据不兼容。
+      # gen/android 每次 init 都重建，所以必须在 CI 中改生成后的文件。
+      - name: 提升 compileSdk 至 36
+        run: |
+          set -euo pipefail
+          for f in apps/desktop/src-tauri/gen/android/build.gradle.kts \
+                   apps/desktop/src-tauri/gen/android/app/build.gradle.kts; do
+            if [ -f "$f" ]; then
+              sed -i 's/compileSdk = 34/compileSdk = 36/g; s/compileSdkVersion = 34/compileSdkVersion = 36/g' "$f"
+            fi
+          done
 
       # 独立 Kotlin 悬浮窗模块在 src-tauri/android-native/ 入库，
       # 但 gen/android 每次 init 都重建，因此要在 init 后重新接线（幂等）。
