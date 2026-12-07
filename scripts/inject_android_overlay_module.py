@@ -17,8 +17,8 @@
   settings.gradle     -> include ':android-native' + projectDir 指向 src-tauri/android-native
   app/build.gradle.kts -> dependencies 内 implementation(project(":android-native"))
                           compileSdk / targetSdk 由模板的 37 降到 34（CI 只装了 android-34）
-  gradle.properties   -> 保持 AGP 9 对旧版模板 DSL / Variant API / Kotlin 插件的兼容，
-                          直到 Tauri 模板与 kotlin-android 插件完成 AGP 9 迁移
+  gradle.properties   -> 仅保留 AGP 9 仍生效的过渡开关（旧 DSL / 独立 Kotlin 插件），
+                          并主动清理 AGP 9 已移除、设置即致命的 legacy Variant API 开关
 """
 from __future__ import annotations
 
@@ -81,19 +81,39 @@ def inject_settings(text: str) -> tuple[str, list[str]]:
 
 
 COMPAT_FLAGS = {
-    # AGP 9 默认启用新 DSL；生成的旧模板与独立 library 模块仍用旧接口。
+    # Tauri 的 gen/android 模板与 org.jetbrains.kotlin.android 插件仍用旧 DSL /
+    # 旧 Variant API；AGP 9 默认 newDsl=true 且内置 Kotlin，两者都不兼容，
+    # 因此过渡期显式 opt-out。这两项在 AGP 9 里只是 deprecated 警告，
+    # 到 AGP 10 才会移除，届时须连同模板一起迁移，不能提前删。
     "android.newDsl": "false",
-    # Kotlin Android 插件和 Tauri 模板仍调用 testVariants / unitTestVariants。
-    "android.enableLegacyVariantApi": "true",
-    # 关闭内置 Kotlin，才能继续应用 org.jetbrains.kotlin.android 插件。
     "android.builtInKotlin": "false",
 }
 
+# AGP 9.0 已彻底移除这些属性：只要 gradle.properties 里还写着，
+# apply com.android.library 就会直接抛异常（不是警告）——
+#   "The option 'android.enableLegacyVariantApi' is deprecated ...
+#    It was removed in version 9.0 ... has no effect, use android.newDsl instead"
+# 旧 Variant API 由上面的 android.newDsl=false 恢复，不再需要这个属性。
+# 主动删除而非仅不写入，兼容模板自带或历史残留的写法。
+REMOVED_FLAGS = ("android.enableLegacyVariantApi",)
+
 
 def inject_gradle_properties(text: str) -> tuple[str, list[str]]:
-    """给 AGP 9 补旧模板兼容开关；幂等，且强制覆盖错误的 true 值。"""
+    """清理已移除的废弃属性，并补齐 AGP 9 旧模板过渡开关；幂等。"""
     changed: list[str] = []
     lines = text.splitlines()
+
+    dropped: list[str] = []
+    kept: list[str] = []
+    for line in lines:
+        if any(re.match(rf"^\s*{re.escape(key)}\s*=", line) for key in REMOVED_FLAGS):
+            dropped.append(line.strip())
+        else:
+            kept.append(line)
+    lines = kept
+    if dropped:
+        changed.append(f"删除 AGP 9 已移除的属性: {', '.join(dropped)}")
+
     for key, value in COMPAT_FLAGS.items():
         pattern = re.compile(rf"^\s*{re.escape(key)}\s*=.*$")
         index = next((i for i, line in enumerate(lines) if pattern.match(line)), None)
@@ -103,7 +123,7 @@ def inject_gradle_properties(text: str) -> tuple[str, list[str]]:
             changed.append(f"新增 {key}={value}")
         elif lines[index].strip() != target:
             lines[index] = target
-            changed.append(f"修正 {lines[index]}")
+            changed.append(f"修正 {target}")
     result = "\n".join(lines).rstrip() + "\n"
     return result, changed
 

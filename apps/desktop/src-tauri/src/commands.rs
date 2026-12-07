@@ -304,7 +304,11 @@ pub async fn speak_text(text: String) -> Result<(), String> {
 // 不再明文落盘，所以进程被读内存、用户目录被翻这两种情况都拿不到可直接复用的凭据。
 // Android 没有等价 API，退回应用私有目录 auth.json：其他应用（未 root）读不到，
 // 但 root 设备、adb backup 仍可能拿到，这一点需要在发布说明里讲清楚。
+// 只被下面三个 cfg 桌面平台的 keyring_* 函数使用；Android/iOS 不编译这些函数，
+// 若常量无 cfg 会成为 dead_code 警告（移动端 release 构建里刷屏）。
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 const KEYRING_SERVICE: &str = "com.deskenglish.token";
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 const KEYRING_ACCOUNT: &str = "session";
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
