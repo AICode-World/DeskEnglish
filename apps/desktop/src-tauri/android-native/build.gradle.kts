@@ -14,8 +14,9 @@ plugins {
 
 android {
     namespace = "com.zhuomiancidian.overlay"
-    // 与注入脚本一致降到 34：CI 只安装了 platforms;android-34 / build-tools;34.0.0。
-    compileSdk = 34
+    // 与注入脚本一致降到 36：CI 已安装 platforms;android-36 / build-tools;36.0.0，
+    // 且 Tauri 新版插件与 androidx.activity 1.10.1 要求 compileSdk >= 36。
+    compileSdk = 36
 
     defaultConfig {
         // 与 tauri.android.conf.json 的 minSdkVersion = 24 保持一致。

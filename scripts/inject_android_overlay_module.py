@@ -16,7 +16,9 @@
 注入内容：
   settings.gradle     -> include ':android-native' + projectDir 指向 src-tauri/android-native
   app/build.gradle.kts -> dependencies 内 implementation(project(":android-native"))
-                          compileSdk / targetSdk 由模板的 37 降到 34（CI 只装了 android-34）
+                          compileSdk 由模板的 37 降到 36（Tauri 新版插件与 androidx.activity
+                          要求 >= 36，CI 已安装 platforms;android-36）；
+                          targetSdk 仍降到 34，不改变应用运行时行为
   gradle.properties   -> 仅保留 AGP 9 仍生效的过渡开关（旧 DSL / 独立 Kotlin 插件），
                           并主动清理 AGP 9 已移除、设置即致命的 legacy Variant API 开关
 """
@@ -132,18 +134,21 @@ def inject_build(text: str) -> tuple[str, list[str]]:
     """app/build.gradle.kts：降 SDK 版本 + 链接 android-native。幂等。"""
     steps: list[str] = []
 
-    # 1. compileSdk / targetSdk：模板是 37，CI 只装了 android-34。
+    # 1. compileSdk：模板是 37，降到 CI 已安装的 36。
+    #    Tauri 新版插件（tauri-android / tauri-plugin-opener）与 androidx.activity 1.10.1
+    #    要求 compileSdk >= 36，降到 34 会在 checkUniversalReleaseAarMetadata 处失败。
+    #    targetSdk 保持 34：只影响运行时行为，与依赖的编译要求无关。
     #    用捕获组保留原有空格写法，\b 防止 370 之类被误匹配。
     if "compileSdk" not in text or "targetSdk" not in text:
         raise SystemExit("app/build.gradle.kts 找不到 compileSdk/targetSdk，模板结构可能已变")
-    text, n_compile = re.subn(r"(compileSdk\s*=\s*)37\b", r"\g<1>34", text)
+    text, n_compile = re.subn(r"(compileSdk\s*=\s*)37\b", r"\g<1>36", text)
     text, n_target = re.subn(r"(targetSdk\s*=\s*)37\b", r"\g<1>34", text)
     if n_compile or n_target:
         steps.append(
-            f"compileSdk/targetSdk 37 -> 34（compileSdk {n_compile} 处，targetSdk {n_target} 处）"
+            f"compileSdk 37 -> 36（{n_compile} 处）；targetSdk 37 -> 34（{n_target} 处）"
         )
     else:
-        steps.append("compileSdk/targetSdk 已是 34，跳过")
+        steps.append("compileSdk 已是 36、targetSdk 已是 34，跳过")
 
     # 2. dependencies 锚点；与签名脚本的 android { / release 锚点不重叠。
     if DEPENDENCY_LINE in text:
