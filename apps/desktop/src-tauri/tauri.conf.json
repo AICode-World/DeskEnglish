@@ -61,6 +61,7 @@
       "digestAlgorithm": "sha256",
       "timestampUrl": "",
       "wix": {
+        "language": "zh-CN",
         "upgradeCode": "7c4f1e83-2b95-4d6a-9f08-63a1d5c7be24"
       }
     },
