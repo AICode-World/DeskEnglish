@@ -20,7 +20,9 @@ export function useUpdater() {
       case 'uptodate':
         return `已是最新版本（${s.version}）`;
       case 'available':
-        return `发现新版本 ${s.version}${s.notes ? '：' + s.notes.slice(0, 120) : ''}`;
+        // notes.md 首行固定为一句纯文本分类摘要；只取首行，
+        // 避免把 Markdown 标题/分组标记截进这句短提示。
+        return `发现新版本 ${s.version}${s.notes ? '：' + s.notes.split('\n')[0].slice(0, 120) : ''}`;
       case 'ready':
         return `更新 ${s.version} 已安装，正在重启…`;
       case 'error':

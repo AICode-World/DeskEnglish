@@ -11,6 +11,7 @@ import {
 } from './db';
 import { sync as syncApi } from './api';
 import { makeEventId } from '@desk-english/shared/sync';
+import { invoke } from '@tauri-apps/api/core';
 
 /** 当前登录用户标识（由 login 后注入，未登录为 null） */
 let currentUserId: string | null = null;
@@ -26,6 +27,21 @@ export async function runSync(): Promise<{ accepted: number; changed: number }> 
   if (!userId) return { accepted: 0, changed: 0 };
 
   const meta = await getSyncMeta();
+
+  // Android 悬浮窗事件先落地本地库，随后走同一条 listUnsyncedEvents 上行链路。
+  // 桌面端不注册这些命令，且这里做了平台判断，不会额外产生 IPC 调用。
+  // 失败只告警，不阻断主同步流程。
+  if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
+    try {
+      const drained = await invoke<{ drained: number; failed: number }>('drain_overlay_events');
+      if (drained.failed > 0) {
+        console.warn('[sync] 悬浮窗事件有失败行，保留待重试:', drained.failed);
+      }
+    } catch (err) {
+      console.warn('[sync] 悬浮窗事件落地失败，继续主同步:', err);
+    }
+  }
+
   const events = await listUnsyncedEvents();
 
   const response = await syncApi({

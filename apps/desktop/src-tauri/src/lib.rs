@@ -3,6 +3,7 @@
  * 职责：透明浮窗、点击穿透与命中检测、托盘、快捷键、TTS 桥接、凭据存储
  * 注意：这里只写系统级能力，业务逻辑全部在前端 TS
  */
+mod android_overlay_bridge;
 mod commands;
 mod db_seed;
 mod overlay;
@@ -11,6 +12,7 @@ mod tts;
 // 不加 cfg 会在 Android/iOS 构建时报 API 缺失。
 #[cfg(desktop)]
 mod tray;
+mod wordbook_import;
 
 use tauri::{Emitter, Manager};
 
@@ -85,6 +87,14 @@ pub fn run() {
             commands::load_tokens,
             commands::clear_tokens,
             commands::set_pet_shape,
+            android_overlay_bridge::overlay_permission_status,
+            android_overlay_bridge::request_overlay_permission,
+            android_overlay_bridge::start_floating_overlay,
+            android_overlay_bridge::stop_floating_overlay,
+            android_overlay_bridge::prefetch_overlay_batch,
+            android_overlay_bridge::drain_overlay_events,
+            wordbook_import::preview_wordbook_import,
+            wordbook_import::commit_wordbook_import,
         ])
         .run(tauri::generate_context!())
         .expect("启动桌面词点失败");

@@ -621,7 +621,233 @@ function getBookName(tag: string): string {
     'computer': '计算机英语',
     'finance': '金融英语',
   };
+  // 自定义词表统一以 custom_ 前缀落库，回显时去掉技术前缀，展示用户填写的名称。
+  if (tag.startsWith('custom_')) return tag.slice('custom_'.length) || tag;
   return names[tag] || tag;
+}
+
+/** ============ 自定义词表导入 ============ */
+type ImportConflictStrategy = 'ignore' | 'update' | 'new_book';
+
+interface ImportRow {
+  line_no: number;
+  word: string;
+  definition: string;
+  phonetic: string | null;
+  example: string | null;
+  existing_books: string[];
+  error: string | null;
+}
+interface ImportError {
+  line_no: number;
+  reason: string;
+}
+interface ImportPreview {
+  encoding: string;
+  delimiter: string;
+  total: number;
+  valid: number;
+  errors: ImportError[];
+  rows: ImportRow[];
+}
+interface ImportResult {
+  imported: number;
+  updated: number;
+  skipped: number;
+  failed: ImportError[];
+  book_tag: string;
+}
+
+const showWordbookImport = ref(false);
+const importStep = ref<1 | 2 | 3 | 4>(1);
+const importSource = ref<'file' | 'paste'>('file');
+const importFileName = ref('');
+const importFileBytes = ref<number[]>([]);
+const importPasteText = ref('');
+const importFileInput = ref<HTMLInputElement | null>(null);
+const importPreview = ref<ImportPreview | null>(null);
+const importBusy = ref(false);
+const importError = ref('');
+const importBookName = ref('我的词表');
+const importStrategy = ref<ImportConflictStrategy>('ignore');
+const importSkipErrors = ref(true);
+const importResult = ref<ImportResult | null>(null);
+
+const importStrategies: ReadonlyArray<{
+  value: ImportConflictStrategy;
+  label: string;
+  desc: string;
+}> = [
+  { value: 'ignore', label: '忽略重复', desc: '单词已存在时直接跳过，不改原有内容，也不影响复习进度。' },
+  { value: 'update', label: '更新现有（保留进度）', desc: '用表格里的释义覆盖旧内容，已学记录与熟练度保留。' },
+  { value: 'new_book', label: '作为新词导入（换库）', desc: '写入下面填写的新词库，和现有词库分开记录。' },
+];
+
+const importHasSource = computed(() =>
+  importSource.value === 'file'
+    ? importFileBytes.value.length > 0 && importFileName.value.length > 0
+    : importPasteText.value.trim().length > 0
+);
+
+function resetWordbookImport(): void {
+  importStep.value = 1;
+  importSource.value = 'file';
+  importFileName.value = '';
+  importFileBytes.value = [];
+  importPasteText.value = '';
+  importPreview.value = null;
+  importResult.value = null;
+  importError.value = '';
+  importBusy.value = false;
+  importBookName.value = '我的词表';
+  importStrategy.value = 'ignore';
+  importSkipErrors.value = true;
+  if (importFileInput.value) importFileInput.value.value = '';
+}
+
+function openWordbookImport(): void {
+  resetWordbookImport();
+  showWordbookImport.value = true;
+}
+
+function closeWordbookImport(): void {
+  if (importBusy.value) return;
+  showWordbookImport.value = false;
+}
+
+function friendlyImportError(err: unknown): string {
+  const raw = errorMessage(err);
+  if (/command not found|no such command|not registered|未注册/i.test(raw)) {
+    return '导入功能尚未就绪：后台命令未注册，请升级到最新版本后重试。';
+  }
+  if (/__TAURI|invoke/i.test(raw)) {
+    return '当前环境不支持词表导入，请在桌面应用中操作。';
+  }
+  return `导入失败：${raw}`;
+}
+
+/** 用 FileReader 读取原始字节，交给 Rust 自动识别编码 */
+function readImportFile(file: File): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) resolve(new Uint8Array(reader.result));
+      else reject(new Error('文件内容为空或格式不支持'));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('文件读取失败'));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+async function onImportFileChange(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  importError.value = '';
+  try {
+    const bytes = await readImportFile(file);
+    importFileBytes.value = Array.from(bytes);
+    importFileName.value = file.name;
+  } catch (err) {
+    importFileBytes.value = [];
+    importFileName.value = '';
+    importError.value = `读取文件失败：${errorMessage(err)}`;
+  }
+}
+
+function pickImportFile(): void {
+  importFileInput.value?.click();
+}
+
+/** 粘贴文本走 UTF-8 编码，文件名固定给后端一个可识别的默认值 */
+function currentImportContent(): { filename: string; content: number[] } {
+  if (importSource.value === 'paste') {
+    return {
+      filename: 'pasted.txt',
+      content: Array.from(new TextEncoder().encode(importPasteText.value)),
+    };
+  }
+  return { filename: importFileName.value || 'wordbook.txt', content: importFileBytes.value };
+}
+
+async function doPreviewImport(): Promise<void> {
+  if (importBusy.value || !importHasSource.value) return;
+  importError.value = '';
+  importBusy.value = true;
+  try {
+    const { filename, content } = currentImportContent();
+    const preview = await invoke<ImportPreview>('preview_wordbook_import', { filename, content });
+    importPreview.value = preview;
+    if (!preview) throw new Error('预览结果为空');
+    importStep.value = 2;
+  } catch (err) {
+    importPreview.value = null;
+    importError.value = friendlyImportError(err);
+  } finally {
+    importBusy.value = false;
+  }
+}
+
+function goImportPrev(): void {
+  if (importBusy.value || importStep.value <= 1) return;
+  importError.value = '';
+  importStep.value = (importStep.value - 1) as 1 | 2;
+}
+
+function goImportSettings(): void {
+  if (importBusy.value || !importPreview.value) return;
+  importError.value = '';
+  importStep.value = 3;
+}
+
+async function doCommitImport(): Promise<void> {
+  if (importBusy.value || !importPreview.value) return;
+  const bookName = importBookName.value.trim();
+  if (!bookName) {
+    importError.value = '请先填写词库名称。';
+    return;
+  }
+  importError.value = '';
+  importBusy.value = true;
+  try {
+    // Tauri 2 的 command 入参默认映射成 camelCase（与 save_tokens 的 accessToken 一致）；
+    // 这里若写 snake_case 会运行时报 missing required key，导入必定失败。
+    const result = await invoke<ImportResult>('commit_wordbook_import', {
+      bookName,
+      rows: importPreview.value.rows,
+      conflictStrategy: importStrategy.value,
+      skipErrors: importSkipErrors.value,
+    });
+    importResult.value = result;
+    // 导入后刷新词库列表与词数，新词库立即可在设置页和浮窗里切换
+    availableBooks.value = sortBooks(await listBookTags());
+    bookStats.value = {};
+    await loadAllBookStats();
+    importStep.value = 4;
+    setStatus(
+      `已导入 ${result.imported} 条、更新 ${result.updated} 条、跳过 ${result.skipped} 条`,
+      'success',
+    );
+  } catch (err) {
+    importError.value = friendlyImportError(err);
+  } finally {
+    importBusy.value = false;
+  }
+}
+
+function downloadImportTemplate(): void {
+  const csv =
+    '\uFEFFword,definition,phonetic,example\n' +
+    'apple,苹果,/ˈæpl/,I eat an apple every day.\n' +
+    'beautiful,美丽的,/ˈbjuːtɪfl/,She has a beautiful smile.\n';
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = '词表导入模板.csv';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 /** 更新每日学习目标 */
@@ -1075,6 +1301,13 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
             </button>
           </div>
           <p class="hint">切换词库不影响已学进度，每本独立计算。</p>
+          <div class="import-entry">
+            <button class="btn import-entry-btn" @click="openWordbookImport">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+              导入自定义词表
+            </button>
+            <span class="import-entry-hint">支持 txt / csv / Excel，先预览再导入</span>
+          </div>
         </div>
 
         <div class="field-group">
@@ -1346,6 +1579,192 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
         </div>
       </section>
     </main>
+
+    <!-- 自定义词表导入：选择来源 → 预览 → 冲突策略 → 结果 -->
+    <div v-if="showWordbookImport" class="panel-overlay import-overlay" @click.self="closeWordbookImport">
+      <div class="import-card">
+        <div class="import-head">
+          <div>
+            <div class="import-title">导入自定义词表</div>
+            <div class="import-sub">先解析预览，再决定怎么写入，避免误覆盖已有进度。</div>
+          </div>
+          <button class="panel-close" title="关闭" :disabled="importBusy" @click="closeWordbookImport">×</button>
+        </div>
+
+        <ol class="import-steps" aria-label="导入步骤">
+          <li :class="{ on: importStep >= 1, current: importStep === 1 }">1 · 选择来源</li>
+          <li :class="{ on: importStep >= 2, current: importStep === 2 }">2 · 校对预览</li>
+          <li :class="{ on: importStep >= 3, current: importStep === 3 }">3 · 导入设置</li>
+        </ol>
+
+        <div v-if="importStep === 1" class="import-body">
+          <div class="import-source-grid" role="group" aria-label="词表来源">
+            <button
+              :class="['import-source-card', { on: importSource === 'file' }]"
+              :aria-pressed="importSource === 'file'"
+              @click="importSource = 'file'"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 15h8M8 18h5"/></svg>
+              <b>选择本地文件</b>
+              <small>txt / csv / xlsx / xls</small>
+            </button>
+            <button
+              :class="['import-source-card', { on: importSource === 'paste' }]"
+              :aria-pressed="importSource === 'paste'"
+              @click="importSource = 'paste'"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l1 3H8z"/><rect x="5" y="6" width="14" height="15" rx="2"/><path d="M8 12h8M8 16h6"/></svg>
+              <b>直接粘贴文本</b>
+              <small>每行一词，或逗号分隔</small>
+            </button>
+          </div>
+
+          <div v-if="importSource === 'file'" class="import-block">
+            <input
+              ref="importFileInput"
+              class="import-file-input"
+              type="file"
+              accept=".txt,.csv,.xlsx,.xls"
+              @change="onImportFileChange"
+            />
+            <div class="import-file-row">
+              <button class="btn" :disabled="importBusy" @click="pickImportFile">选择文件</button>
+              <span class="import-file-name">{{ importFileBytes.length ? importFileName : '尚未选择文件' }}</span>
+            </div>
+            <p class="import-inline-hint">文件只在本地解析，不会上传到服务器。</p>
+          </div>
+          <div v-else class="import-block">
+            <label class="field-label" for="import-paste">粘贴词表内容</label>
+            <textarea
+              id="import-paste"
+              v-model="importPasteText"
+              class="import-textarea"
+              rows="8"
+              placeholder="apple,苹果,/ˈæpl/,I eat an apple every day.&#10;beautiful,美丽的,/ˈbjuːtɪfl/,She has a beautiful smile."
+            />
+          </div>
+
+          <div class="import-template-row">
+            <button class="link" @click="downloadImportTemplate">下载格式模板</button>
+            <span>不确定格式？下载 CSV 示例，照着填再导入。</span>
+          </div>
+        </div>
+
+        <div v-else-if="importStep === 2 && importPreview" class="import-body">
+          <div class="import-summary">
+            <div><span>编码</span><b>{{ importPreview.encoding }}</b></div>
+            <div><span>分隔符</span><b>{{ importPreview.delimiter }}</b></div>
+            <div><span>总行数</span><b>{{ importPreview.total }}</b></div>
+            <div><span>有效行</span><b class="ok">{{ importPreview.valid }}</b></div>
+            <div><span>错误行</span><b :class="{ bad: importPreview.errors.length > 0 }">{{ importPreview.errors.length }}</b></div>
+          </div>
+          <div class="import-table-wrap">
+            <table class="import-table">
+              <thead>
+                <tr><th>行号</th><th>单词</th><th>释义</th><th>音标</th><th>例句</th><th>状态</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in importPreview.rows" :key="row.line_no" :class="{ 'row-error': row.error }">
+                  <td class="mono">{{ row.line_no }}</td>
+                  <td class="word-cell">{{ row.word || '—' }}</td>
+                  <td>{{ row.definition || '—' }}</td>
+                  <td>{{ row.phonetic || '—' }}</td>
+                  <td class="example-cell">{{ row.example || '—' }}</td>
+                  <td>
+                    <span v-if="row.error" class="row-error-text">{{ row.error }}</span>
+                    <span v-else-if="row.existing_books?.length" class="row-tag">已在 {{ row.existing_books.map(getBookName).join('、') }} 词库</span>
+                    <span v-else class="row-ok">可导入</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-if="!importPreview.rows.length" class="import-empty">没有解析到任何内容，请检查文件后重新选择。</p>
+        </div>
+
+        <div v-else-if="importStep === 3" class="import-body">
+          <div class="import-field">
+            <label class="field-label" for="import-book-name">导入到词库</label>
+            <input id="import-book-name" v-model="importBookName" class="field" maxlength="40" placeholder="例如：我的词表" />
+          </div>
+          <div class="import-field">
+            <div class="field-label">重复单词怎么处理</div>
+            <div class="import-strategy-list" role="radiogroup" aria-label="冲突策略">
+              <label
+                v-for="opt in importStrategies"
+                :key="opt.value"
+                :class="['import-strategy', { on: importStrategy === opt.value }]"
+              >
+                <input v-model="importStrategy" type="radio" name="import-strategy" :value="opt.value" />
+                <span class="strategy-text"><b>{{ opt.label }}</b><small>{{ opt.desc }}</small></span>
+              </label>
+            </div>
+          </div>
+          <label class="import-check">
+            <input v-model="importSkipErrors" type="checkbox" />
+            跳过错误行（只导入解析成功的行）
+          </label>
+          <p class="import-note">
+            将处理 {{ importPreview?.valid ?? 0 }} 条有效行，{{ importPreview?.errors.length ?? 0 }} 条错误行{{ importSkipErrors ? '将被跳过' : '仍会尝试提交' }}。
+          </p>
+        </div>
+
+        <div v-else-if="importResult" class="import-body import-result">
+          <div class="result-hero">
+            <div class="result-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 13 4 4L19 7"/></svg>
+            </div>
+            <div>
+              <b>导入完成</b>
+              <span>词库：{{ getBookName(importResult.book_tag) }}</span>
+            </div>
+          </div>
+          <p class="import-note">词库列表已刷新，可在上方「学习词库」中切换到这本词表开始背诵。</p>
+          <div class="result-stats">
+            <div><b>{{ importResult.imported }}</b><span>导入</span></div>
+            <div><b>{{ importResult.updated }}</b><span>更新</span></div>
+            <div><b>{{ importResult.skipped }}</b><span>跳过</span></div>
+            <div :class="{ bad: importResult.failed.length > 0 }"><b>{{ importResult.failed.length }}</b><span>失败</span></div>
+          </div>
+          <div v-if="importResult.failed.length" class="result-failed">
+            <div class="field-label">失败明细</div>
+            <ul>
+              <li v-for="(fail, i) in importResult.failed" :key="i">第 {{ fail.line_no }} 行：{{ fail.reason }}</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="import-foot">
+          <div v-if="importError" class="import-error" role="alert">{{ importError }}</div>
+          <div class="import-foot-actions">
+            <template v-if="importStep === 4">
+              <button class="btn" @click="closeWordbookImport">完成</button>
+            </template>
+            <template v-else>
+              <button v-if="importStep > 1" class="btn" :disabled="importBusy" @click="goImportPrev">上一步</button>
+              <button
+                v-if="importStep === 1"
+                class="btn btn-primary"
+                :disabled="!importHasSource || importBusy"
+                @click="doPreviewImport"
+              >{{ importBusy ? '正在解析…' : '下一步 · 预览' }}</button>
+              <button
+                v-else-if="importStep === 2"
+                class="btn btn-primary"
+                :disabled="!importPreview || importBusy"
+                @click="goImportSettings"
+              >下一步 · 导入设置</button>
+              <button
+                v-else
+                class="btn btn-primary"
+                :disabled="importBusy"
+                @click="doCommitImport"
+              >{{ importBusy ? '正在导入…' : '确认导入' }}</button>
+            </template>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- ===== 浮窗：置顶、可穿透、可拖拽 ===== -->
@@ -2106,4 +2525,145 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
 .feedback-submit:hover { background: #E6FFB8; }
 .feedback-submit:disabled { opacity: 0.5; cursor: default; }
 .feedback-msg { margin: 9px 0 0; font-size: 11.5px; color: var(--lime); text-align: center; }
+
+/* ===== 自定义词表导入 ===== */
+.import-entry {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line-soft);
+}
+.import-entry-btn { border-color: var(--lime); color: var(--lime); }
+.import-entry-btn:hover { background: var(--lime-soft); }
+.import-entry-hint { font-size: 11.5px; color: var(--text-3); }
+
+.import-overlay { z-index: 10000; }
+.import-card {
+  width: min(780px, 96vw); max-height: min(88vh, 760px);
+  display: flex; flex-direction: column; box-sizing: border-box;
+  padding: 20px 22px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 16px; box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5); color: var(--text);
+}
+.import-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.import-title { font-size: 16px; font-weight: 650; color: var(--text); }
+.import-sub { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+.import-head .panel-close:disabled { opacity: 0.45; cursor: default; }
+.import-steps {
+  display: flex; gap: 8px; flex-wrap: wrap; list-style: none;
+  margin: 16px 0 0; padding: 0 0 12px; border-bottom: 1px solid var(--line-soft);
+}
+.import-steps li {
+  font-size: 11.5px; color: var(--text-3); padding: 4px 10px;
+  border: 1px solid var(--line); border-radius: 999px;
+}
+.import-steps li.on { color: var(--text-2); border-color: var(--line); }
+.import-steps li.current { color: #0F0F0F; background: var(--lime); border-color: var(--lime); font-weight: 650; }
+.import-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 2px 4px; }
+
+.import-source-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.import-source-card {
+  appearance: none; text-align: left; cursor: pointer; font: inherit;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2);
+  color: var(--text); padding: 14px 16px; display: flex; flex-direction: column; gap: 4px;
+}
+.import-source-card svg { width: 20px; height: 20px; color: var(--lime); margin-bottom: 4px; }
+.import-source-card b { font-size: 13px; font-weight: 600; }
+.import-source-card small { font-size: 11px; color: var(--text-3); }
+.import-source-card:hover { border-color: var(--lime); }
+.import-source-card.on { border-color: var(--lime); background: var(--lime-soft); }
+.import-block { margin-top: 16px; }
+.import-file-input { display: none; }
+.import-file-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.import-file-name { font-size: 12px; color: var(--lime); overflow-wrap: anywhere; }
+.import-inline-hint { margin: 8px 0 0; font-size: 11px; color: var(--text-3); }
+.import-textarea {
+  width: 100%; box-sizing: border-box; resize: vertical; outline: none;
+  background: var(--surface); color: var(--text); border: 1px solid var(--line);
+  border-radius: 10px; padding: 10px 12px; font: inherit; font-size: 12.5px; line-height: 1.6;
+}
+.import-textarea:focus { border-color: var(--lime); }
+.import-textarea::placeholder { color: var(--text-3); }
+.import-template-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-soft);
+}
+.import-template-row span { font-size: 11px; color: var(--text-3); }
+
+.import-summary { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.import-summary > div {
+  flex: 1; min-width: 84px; padding: 9px 12px; border-radius: 10px;
+  background: var(--panel-2); border: 1px solid var(--line-soft);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.import-summary span { font-size: 10.5px; color: var(--text-3); }
+.import-summary b { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.import-summary b.ok { color: var(--lime); }
+.import-summary b.bad { color: var(--danger); }
+.import-table-wrap { overflow: auto; max-height: 330px; border: 1px solid var(--line); border-radius: 10px; }
+.import-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.import-table th {
+  position: sticky; top: 0; z-index: 1; text-align: left; white-space: nowrap;
+  background: var(--panel-2); color: var(--text-3); font-weight: 600;
+  padding: 8px 10px; border-bottom: 1px solid var(--line);
+}
+.import-table td { padding: 8px 10px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+.import-table tbody tr:last-child td { border-bottom: 0; }
+.import-table .mono { font-family: Consolas, "SF Mono", monospace; color: var(--text-3); }
+.import-table .word-cell { color: var(--lime); font-weight: 600; white-space: nowrap; }
+.import-table .example-cell { max-width: 200px; color: var(--text-2); }
+.import-table .row-error { background: rgba(237, 167, 143, 0.08); }
+.import-table .row-error .word-cell { color: var(--danger); }
+.row-error-text { color: var(--danger); }
+.row-tag { color: var(--text-2); background: var(--lime-soft); border-radius: 999px; padding: 2px 8px; font-size: 10.5px; }
+.row-ok { color: var(--text-3); }
+.import-empty { margin: 12px 0 0; font-size: 12px; color: var(--text-3); text-align: center; }
+
+.import-field { margin-bottom: 16px; }
+.import-field .field-label { margin: 0 0 7px; }
+.import-strategy-list { display: flex; flex-direction: column; gap: 8px; }
+.import-strategy {
+  display: flex; align-items: flex-start; gap: 10px; cursor: pointer;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel-2);
+}
+.import-strategy:hover { border-color: var(--lime); }
+.import-strategy.on { border-color: var(--lime); background: var(--lime-soft); }
+.import-strategy input { margin: 3px 0 0; accent-color: #8dbb2b; flex-shrink: 0; }
+.strategy-text { display: flex; flex-direction: column; gap: 2px; }
+.strategy-text b { font-size: 12.5px; font-weight: 600; }
+.strategy-text small { font-size: 11px; color: var(--text-3); line-height: 1.5; }
+.import-check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); cursor: pointer; }
+.import-check input { accent-color: #8dbb2b; }
+.import-note { margin: 12px 0 0; font-size: 11.5px; color: var(--text-3); background: var(--lime-soft); border-radius: 8px; padding: 8px 11px; }
+
+.import-result { display: flex; flex-direction: column; gap: 16px; }
+.result-hero { display: flex; align-items: center; gap: 12px; }
+.result-icon {
+  width: 38px; height: 38px; border-radius: 50%; flex-shrink: 0;
+  background: var(--lime); color: #0F0F0F; display: grid; place-items: center;
+}
+.result-icon svg { width: 20px; height: 20px; }
+.result-hero div:last-child { display: flex; flex-direction: column; }
+.result-hero b { font-size: 15px; }
+.result-hero span { font-size: 11.5px; color: var(--text-3); }
+.result-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.result-stats > div {
+  background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: 10px;
+  padding: 10px 12px; display: flex; flex-direction: column; align-items: center;
+}
+.result-stats b { font-size: 19px; font-variant-numeric: tabular-nums; color: var(--lime); }
+.result-stats span { font-size: 10.5px; color: var(--text-3); }
+.result-stats .bad b { color: var(--danger); }
+.result-failed ul { margin: 6px 0 0; padding-left: 18px; max-height: 140px; overflow-y: auto; }
+.result-failed li { font-size: 11.5px; color: var(--danger); line-height: 1.7; }
+
+.import-foot {
+  border-top: 1px solid var(--line-soft); padding-top: 12px; margin-top: 12px;
+  display: flex; flex-direction: column; gap: 10px; flex-shrink: 0;
+}
+.import-error {
+  background: rgba(237, 167, 143, 0.10); color: var(--danger);
+  border-left: 3px solid var(--danger); border-radius: 0 8px 8px 0;
+  padding: 8px 11px; font-size: 11.5px; line-height: 1.5;
+}
+.import-foot-actions { display: flex; justify-content: flex-end; gap: 9px; flex-wrap: wrap; }
+.import-foot .btn:active:not(:disabled) { transform: scale(0.97); }
 </style>
