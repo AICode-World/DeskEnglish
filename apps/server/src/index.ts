@@ -80,4 +80,11 @@ app.notFound((c) => c.json({ error: 'NOT_FOUND', message: '接口不存在' }, 4
 
 const port = Number(process.env.PORT ?? 8787);
 console.log(`[server] 已启动，监听端口 ${port}`);
-serve({ fetch: app.fetch, port });
+// 端口被占用、监听失败等属于启动期致命错误：必须打日志并退出，
+// 否则进程会静默挂在那里，客户端只看到「连不上服务器」。
+serve({ fetch: app.fetch, port }, (info) => {
+  console.log(`[server] 监听成功 http://localhost:${info.port}`);
+}).on('error', (err) => {
+  console.error('[server] 启动失败:', err);
+  process.exit(1);
+});

@@ -89,13 +89,14 @@ fn decode_text(content: &[u8]) -> (String, String) {
     if content.starts_with(&[0xFF, 0xFE]) || content.starts_with(&[0xFE, 0xFF]) {
         let little_endian = content[0] == 0xFF;
         let units: Vec<u16> = content[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
-                let bytes = [pair[0], pair[1]];
                 if little_endian {
-                    u16::from_le_bytes(bytes)
+                    u16::from_le_bytes(*pair)
                 } else {
-                    u16::from_be_bytes(bytes)
+                    u16::from_be_bytes(*pair)
                 }
             })
             .collect();
@@ -126,7 +127,7 @@ fn detect_delimiter(first_line: &str) -> Option<char> {
     let mut best: Option<(char, usize)> = None;
     for candidate in [',', '\t', ';'] {
         let count = first_line.chars().filter(|c| *c == candidate).count();
-        if count > 0 && best.map_or(true, |(_, n)| count > n) {
+        if count > 0 && best.is_none_or(|(_, n)| count > n) {
             best = Some((candidate, count));
         }
     }
@@ -493,7 +494,7 @@ pub async fn commit_wordbook_import(
         };
 
         let effective_tag = if strategy == "new_book" {
-            find_free_book_tag(&mut *conn, &base_tag, &rows).await?
+            find_free_book_tag(&mut conn, &base_tag, &rows).await?
         } else {
             base_tag.clone()
         };

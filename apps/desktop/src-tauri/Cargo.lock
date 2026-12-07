@@ -1004,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "desk-english"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "calamine",
  "csv",

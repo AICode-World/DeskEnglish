@@ -1,6 +1,9 @@
 /**
- * 数据库连接与统一作用域
- * 所有业务查询必须通过 withUser(userId) 注入 user_id 过滤，防止数据隔离漏洞
+ * 数据库连接。
+ *
+ * 用户数据隔离的约定：每个路由从 token 取 userId（requireAuth 注入到
+ * c.get('userId')），并在 WHERE 里显式带上 eq(<表>.userId, userId)；
+ * 不要接受客户端传入的 userId。
  */
 import 'dotenv/config';
 import { drizzle } from 'drizzle-orm/postgres-js';
@@ -20,25 +23,3 @@ export const client = postgres(databaseUrl, {
 /** Drizzle 实例，注入完整 schema 供关系查询使用 */
 export const db = drizzle(client, { schema });
 
-/**
- * 用户作用域封装（务必在涉及用户数据的查询中使用）
- * 用法示例：
- *   const rows = await withUser(userId, (u) =>
- *     db.select().from(reviewEvents).where(eq(reviewEvents.userId, u))
- *   );
- */
-export function withUser<T>(userId: string, fn: (uid: string) => Promise<T>): Promise<T> {
-  if (!userId) throw new Error('withUser: userId 不能为空');
-  return fn(userId);
-}
-
-/** 健康检查：启动后探测数据库连通性 */
-export async function checkDbConnection(): Promise<boolean> {
-  try {
-    await client`SELECT 1`;
-    return true;
-  } catch (err) {
-    console.error('[db] 连接失败:', err);
-    return false;
-  }
-}

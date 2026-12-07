@@ -18,6 +18,25 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <application>
+        <!--
+          悬浮词卡宿主：没有界面，只作为「前台上下文」被拉起。
+          Android 12+ 禁止应用在后台启动前台服务，FloatingOverlayService 只能由
+          这个 Activity 走 startForegroundService 拉起，因此它要能接收启动 Intent。
+          excludeFromRecents + 透明小尺寸主题：不在最近任务里留记录，也不遮挡用户。
+        -->
+        <activity
+            android:name=".OverlayHostActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.OverlayHost">
+            <intent-filter>
+                <action android:name="com.zhuomiancidian.overlay.action.START" />
+                <action android:name="com.zhuomiancidian.overlay.action.STOP" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".FloatingOverlayService"
             android:enabled="true"

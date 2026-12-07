@@ -5,6 +5,7 @@
  * 旧版本库里可能还没有这张表，因此词典相关查询都按「表可能不存在」处理。
  */
 import type { SqlExecutor } from './sql';
+import { bookLabel } from './labels';
 
 export interface WordRow {
   id: string;
@@ -31,39 +32,6 @@ export interface SearchResult {
   sourceLabel: string;
 }
 
-/** 中文领域/词库标签 → 可读名称 */
-const LABEL_MAP: Record<string, string> = {
-  // 考试词库
-  primary: '小学英语',
-  middle_core: '初中核心800',
-  middle_full: '中考词汇',
-  high: '高中词汇',
-  cet4_high: '四级高频700',
-  cet4_mid: '四级高频1000',
-  cet4_full: '四级完整',
-  cet6: '六级词汇',
-  postgraduate: '考研词汇',
-  toefl: '托福词汇',
-  ielts: '雅思词汇',
-  gre_abridged: 'GRE精简',
-  gre_full: 'GRE完整',
-  business: '商务英语',
-  // 词典领域
-  medical: '医学',
-  clinical: '临床医学',
-  tcm: '中医学',
-  public_health: '公共卫生',
-  health_admin: '医疗机构',
-  legal: '法律',
-  finance: '金融',
-  computer: '计算机',
-};
-
-function fieldLabel(key: string | null | undefined): string {
-  if (!key) return '其他';
-  return LABEL_MAP[key] ?? key;
-}
-
 /** 搜索时使用的匹配串：英文按前缀，中文按包含 */
 interface MatchPatterns {
   lower: string;
@@ -85,7 +53,7 @@ export function createWordRepository(db: SqlExecutor) {
     return rows.map((r) => r.book_tag);
   }
 
-  /** 按词书取词（分页） */
+  /** 按词书取词（分页）：只在未登录取新词时内部使用 */
   async function listWords(bookTag: string, limit = 50, offset = 0): Promise<WordRow[]> {
     return db.select<WordRow[]>(
       `SELECT id, word, phonetic, definition, example, book_tag
@@ -132,24 +100,30 @@ export function createWordRepository(db: SqlExecutor) {
 
   /**
    * 背单词词库内的搜索。
-   * GROUP BY word：同一个词会出现在多个词库里（四级/六级/考研都收），
-   * 合并成一条并用 GROUP_CONCAT 收集所属词库，避免列表里同一词重复出现。
+   * 同一个词会出现在多个词库里（四级/六级/考研都收），列表里只留一条：
+   * 先用分组取「代表行」（取组内 id 最小的一条，结果稳定），
+   * 再按同一行取音标与释义——裸列配 GROUP BY 会各列各取一行，读音和释义可能不同源。
    */
   async function searchWords(patterns: MatchPatterns, limit: number): Promise<SearchResult[]> {
     const rows = await db.select<
       Array<{ word: string; phonetic: string | null; definition: string; books: string | null }>
     >(
-      `SELECT word,
-              MAX(phonetic)        AS phonetic,
-              MAX(definition)      AS definition,
-              GROUP_CONCAT(DISTINCT book_tag) AS books
-       FROM english_study_words
-       WHERE lower(word) LIKE $1 OR definition LIKE $2
-       GROUP BY lower(word)
-       ORDER BY CASE WHEN lower(word) = $3 THEN 0
-                     WHEN lower(word) LIKE $1 THEN 1
+      `SELECT w.word,
+              w.phonetic,
+              w.definition,
+              (SELECT GROUP_CONCAT(DISTINCT b.book_tag) FROM english_study_words b
+                WHERE lower(b.word) = lower(w.word)) AS books
+       FROM english_study_words w
+       JOIN (
+         SELECT MIN(id) AS picked_id
+         FROM english_study_words
+         WHERE lower(word) LIKE $1 OR definition LIKE $2
+         GROUP BY lower(word)
+       ) pick ON pick.picked_id = w.id
+       ORDER BY CASE WHEN lower(w.word) = $3 THEN 0
+                     WHEN lower(w.word) LIKE $1 THEN 1
                      ELSE 2 END,
-                length(word)
+                length(w.word)
        LIMIT $4`,
       [patterns.lowerLike, patterns.like, patterns.lower, limit]
     );
@@ -164,7 +138,7 @@ export function createWordRepository(db: SqlExecutor) {
       sourceLabel: (r.books ?? '')
         .split(',')
         .filter(Boolean)
-        .map(fieldLabel)
+        .map(bookLabel)
         .slice(0, 3)
         .join(' / '),
     }));
@@ -182,7 +156,7 @@ export function createWordRepository(db: SqlExecutor) {
           definition: string;
         }>
       >(
-        `SELECT term, zh, en, field, source, definition
+        `SELECT term, zh, field, source, definition
          FROM dictionary
          WHERE term_lower LIKE $1 OR zh LIKE $2
          ORDER BY CASE WHEN term_lower = $3 THEN 0
@@ -199,7 +173,7 @@ export function createWordRepository(db: SqlExecutor) {
         definition: r.definition || r.zh || '',
         zh: r.zh,
         source: r.field ?? '',
-        sourceLabel: `${fieldLabel(r.field)}${r.source ? ' · ' + r.source : ''}`,
+        sourceLabel: `${bookLabel(r.field)}${r.source ? ' · ' + r.source : ''}`,
       }));
     } catch {
       // dictionary 表不存在：旧版本升级上来的库还没这张表，只返回词库结果
@@ -270,7 +244,6 @@ export function createWordRepository(db: SqlExecutor) {
 
   return {
     listBookTags,
-    listWords,
     listDueWords,
     getBookStats,
     searchAll,

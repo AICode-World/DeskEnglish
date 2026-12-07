@@ -48,9 +48,6 @@ const settings = createSettingRepository(executor);
 
 export const listBookTags = (): Promise<string[]> => words.listBookTags();
 
-export const listWords = (bookTag: string, limit = 50, offset = 0): Promise<WordRow[]> =>
-  words.listWords(bookTag, limit, offset);
-
 export const listDueWords = (
   userId: string | null,
   bookTag: string,

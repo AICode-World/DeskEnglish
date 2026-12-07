@@ -3,6 +3,8 @@
  * 由 UI 定时调用或手动触发；未登录时跳过（本地仍可用）
  */
 import {
+  getSetting,
+  setSetting,
   getSyncMeta,
   listUnsyncedEvents,
   markEventsSynced,
@@ -60,6 +62,15 @@ export async function runSync(): Promise<{ accepted: number; changed: number }> 
   // 成功后标记事件已同步 + 更新游标
   await markEventsSynced(events.map((e) => e.eventId));
   await updateSyncCursor(response.serverTime);
+
+  // 服务端下发的设置按 LWW 合并：只有比本地更新的才落库，否则会拿旧值盖掉刚改的配置
+  for (const change of response.settings ?? []) {
+    const localUpdatedAt = Number((await getSetting(`${change.key}.updated_at`)) ?? 0);
+    if (localUpdatedAt < change.updatedAt) {
+      await setSetting(change.key, change.value);
+      await setSetting(`${change.key}.updated_at`, String(change.updatedAt));
+    }
+  }
 
   // 下发的词状态全量覆盖本地对应记录
   await upsertWordStates(

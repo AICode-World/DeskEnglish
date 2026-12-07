@@ -6,6 +6,7 @@
 mod android_overlay_bridge;
 mod commands;
 mod db_seed;
+#[cfg(desktop)]
 mod overlay;
 mod tts;
 // 托盘与全局快捷键仅桌面端可用；移动端没有 tray-icon 概念，
@@ -14,7 +15,9 @@ mod tts;
 mod tray;
 mod wordbook_import;
 
-use tauri::{Emitter, Manager};
+use tauri::Manager;
+#[cfg(desktop)]
+use tauri::Emitter;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -37,6 +40,7 @@ pub fn run() {
     }
 
     builder
+        .invoke_handler(build_invoke_handler())
         .setup(|app| {
             // 桌面端：初始化悬浮窗（配置见 tauri.conf.json）
             // 移动端没有 pet 窗口（Android 用系统悬浮窗），必须跳过，
@@ -73,29 +77,55 @@ pub fn run() {
             // 前端就绪后显示窗口（visible:false 启动，不抢焦点）
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            commands::ensure_wordbook,
-            commands::show_pet_window,
-            commands::hide_pet_window,
-            commands::uninstall_app,
-            commands::set_clickthrough,
-            commands::set_pinned,
-            commands::set_hit_regions,
-            commands::hide_settings_window,
-            commands::speak_text,
-            commands::save_tokens,
-            commands::load_tokens,
-            commands::clear_tokens,
-            commands::set_pet_shape,
-            android_overlay_bridge::overlay_permission_status,
-            android_overlay_bridge::request_overlay_permission,
-            android_overlay_bridge::start_floating_overlay,
-            android_overlay_bridge::stop_floating_overlay,
-            android_overlay_bridge::prefetch_overlay_batch,
-            android_overlay_bridge::drain_overlay_events,
-            wordbook_import::preview_wordbook_import,
-            wordbook_import::commit_wordbook_import,
-        ])
         .run(tauri::generate_context!())
         .expect("启动桌面词点失败");
+}
+
+/// 命令注册表：窗口类命令只在桌面端存在，用两份清单而不是给每个命令加 cfg，
+/// 这样 generate_handler! 的参数类型在任何平台都能对上。
+#[cfg(desktop)]
+fn build_invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        commands::ensure_wordbook,
+        commands::show_pet_window,
+        commands::hide_pet_window,
+        commands::uninstall_app,
+        commands::set_clickthrough,
+        commands::set_pinned,
+        commands::set_hit_regions,
+        commands::hide_settings_window,
+        commands::speak_text,
+        commands::save_tokens,
+        commands::load_tokens,
+        commands::clear_tokens,
+        commands::set_pet_shape,
+        android_overlay_bridge::overlay_permission_status,
+        android_overlay_bridge::request_overlay_permission,
+        android_overlay_bridge::start_floating_overlay,
+        android_overlay_bridge::stop_floating_overlay,
+        android_overlay_bridge::prefetch_overlay_batch,
+        android_overlay_bridge::drain_overlay_events,
+        wordbook_import::preview_wordbook_import,
+        wordbook_import::commit_wordbook_import,
+    ]
+}
+
+#[cfg(mobile)]
+fn build_invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        commands::ensure_wordbook,
+        commands::uninstall_app,
+        commands::speak_text,
+        commands::save_tokens,
+        commands::load_tokens,
+        commands::clear_tokens,
+        android_overlay_bridge::overlay_permission_status,
+        android_overlay_bridge::request_overlay_permission,
+        android_overlay_bridge::start_floating_overlay,
+        android_overlay_bridge::stop_floating_overlay,
+        android_overlay_bridge::prefetch_overlay_batch,
+        android_overlay_bridge::drain_overlay_events,
+        wordbook_import::preview_wordbook_import,
+        wordbook_import::commit_wordbook_import,
+    ]
 }

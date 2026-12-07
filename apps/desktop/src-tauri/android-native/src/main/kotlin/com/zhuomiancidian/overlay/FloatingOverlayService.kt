@@ -8,7 +8,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
@@ -21,49 +23,82 @@ import com.zhuomiancidian.overlay.model.OverlayCard
  * 为什么独立成模块而不是塞进 Tauri app 模块：
  *   Service 只依赖 Android Framework 与文件协议，不引用任何 Rust/JNI/Plugin 符号；
  *   这样桌面端（Tauri 窗口）与 Android 悬浮窗可以独立发布、独立排障。
+ *
+ * 启动路径（Android 12 起强制）：
+ *   应用在后台时不能直接 startForeground，本服务由文件指令触发正属于这种情况。
+ *   因此服务只能被前台上下文 [OverlayHostActivity] 用 startForegroundService 拉起
+ *   （见 [OverlayServiceLauncher]），服务自己不做启动判断。
+ *
+ * 数据通道：
+ *   - 卡片批次与 pause/resume/refresh 指令经 [OverlayEventBus] 从宿主 Activity 转进来；
+ *   - cards.json 仍是持久化来源，服务重建（START_STICKY）时先读一次文件补发。
  */
-class FloatingOverlayService : Service() {
+class FloatingOverlayService : Service(), OverlayEventBus.Listener {
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val queue = ArrayDeque<OverlayCard>()
     private var windowManager: WindowManager? = null
     private var cardView: FloatingCardView? = null
     private var batch: OverlayBatch? = null
     private var current: OverlayCard? = null
+
+    /** 暂停时保留 current 与队列，resume 继续当前卡片而不是从头开始 */
+    private var paused = false
+
     @Volatile
     private var isRunning = false
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        // 必须最先补通知：系统只给 startForegroundService 留 5 秒窗口，
+        // 中间插入任何可能阻塞的操作都会触发 ANR 或被直接终止。
         startAsForeground()
 
-        OverlayBridge.attach(
-            context = this,
-            onBatch = { handleBatch(it) },
-            onCommand = { command, _ -> handleCommand(command) }
-        )
+        OverlayEventBus.register(this)
+        OverlayEventBus.setServiceRunning(true)
+
+        // 冷启动补读：宿主可能已把批次写进文件但还没来得及转进内存
+        OverlayBridge.readBatchForRefresh()?.let { handleBatch(it) }
         refreshStatus()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         refreshStatus()
+        // START_STICKY：被系统回收后重建只带空 Intent，靠重读 cards.json 恢复
         return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        removeCardView()
-        OverlayBridge.detach()
+        detachCardView(clearCurrent = true)
+        OverlayEventBus.unregister(this)
+        OverlayEventBus.setServiceRunning(false)
+        refreshStatus()
         super.onDestroy()
     }
+
+    // ── OverlayEventBus.Listener（回调可能在任意线程，统一回主线程） ──────
+
+    override fun onBatch(batch: OverlayBatch) {
+        mainHandler.post { handleBatch(batch) }
+    }
+
+    override fun onCommand(command: String) {
+        mainHandler.post { handleCommand(command) }
+    }
+
+    // ── 批次与指令 ───────────────────────────────────────────────
 
     private fun handleBatch(newBatch: OverlayBatch) {
         batch = newBatch
         queue.clear()
         queue.addAll(newBatch.cards)
-        // 新批次到达：仅在 start 状态下渲染首张；每次评分后原地渲染下一张，
-        // 全程零网络、零 WebView。stop 状态下只更新内存队列，等 start 再展示。
+        current = null
+        paused = false
+        // 新批次到达：仅在运行状态下渲染首张；每次评分后原地渲染下一张，
+        // 全程零网络、零 WebView。
         if (isRunning) showNextCard()
     }
 
@@ -80,12 +115,13 @@ class FloatingOverlayService : Service() {
             }
             "stop" -> {
                 isRunning = false
-                removeCardView()
+                stopSelf()
             }
             "pause" -> {
                 // 暂停只摘掉 View，保留 current 与队列，resume 时继续当前卡片。
                 isRunning = false
-                hideCardView()
+                paused = true
+                detachCardView(clearCurrent = false)
             }
             "resume" -> {
                 if (OverlayPermission.canDrawOverlays(this)) resumeShowing()
@@ -105,6 +141,7 @@ class FloatingOverlayService : Service() {
 
     private fun resumeShowing() {
         isRunning = true
+        paused = false
         val card = current
         if (card != null) {
             ensureCardView().bind(card, OverlayBridge.pendingSyncCount())
@@ -113,20 +150,11 @@ class FloatingOverlayService : Service() {
         }
     }
 
-    private fun hideCardView() {
-        cardView?.let { view ->
-            runCatching { windowManager?.removeViewImmediate(view) }
-                .onFailure { Log.w(TAG, "removeView 失败", it) }
-        }
-        cardView = null
-    }
-
     private fun showNextCard() {
         val next = queue.removeFirstOrNull()
         if (next == null) {
             // 本批次完成：移除悬浮窗；不写任何 local_seq。
             removeCardView()
-            refreshStatus()
             return
         }
         current = next
@@ -139,40 +167,51 @@ class FloatingOverlayService : Service() {
         val deviceId = batch?.device_id.orEmpty()
         // 立即追加 ov-<UUID> 事件，再原地渲染下一张。
         OverlayBridge.appendReviewEvent(card.word_id, grade, deviceId)
+        cardView?.setPendingCount(OverlayBridge.pendingSyncCount())
         showNextCard()
     }
 
     private fun ensureCardView(): FloatingCardView {
         cardView?.let { return it }
-        if (!OverlayPermission.canDrawOverlays(this)) {
-            Log.w(TAG, "无悬浮窗权限，不 addView")
-            return FloatingCardView(this) // 仅作占位返回，调用方 bind 不产生可见窗口
-        }
         val view = FloatingCardView(this).apply {
             onGrade = { grade -> handleGrade(grade) }
             onClose = { stopSelf() }
+        }
+        if (!OverlayPermission.canDrawOverlays(this)) {
+            Log.w(TAG, "无悬浮窗权限，不 addView")
+            return view // 仅作占位返回，调用方 bind 不产生可见窗口
         }
         val wm = windowManager
         if (wm == null) {
             Log.e(TAG, "WindowManager 未初始化，无法 addView")
             return view
         }
-        wm.addView(view, overlayLayoutParams())
         // 【待真机验证】部分定制 ROM（MIUI/EMUI 等）会对 TYPE_APPLICATION_OVERLAY
-        // 追加自己的「悬浮窗」开关；addView 抛异常时需按 ROM 白名单处理。
-        cardView = view
+        // 追加自己的「悬浮窗」开关并让 addView 抛异常；这里失败就不记 cardView，
+        // 避免后续 removeView 作用在一个从未挂上的 View 上。
+        val added = runCatching { wm.addView(view, overlayLayoutParams()) }
+            .onFailure { Log.e(TAG, "addView 失败（可能是 ROM 的悬浮窗限制）", it) }
+        if (added.isSuccess) {
+            cardView = view
+        }
         return view
     }
 
-    private fun removeCardView() {
+    /**
+     * 摘掉悬浮 View。
+     * @param clearCurrent true 表示本批结束（连当前卡片一起清），false 表示暂停（保留 current 以便 resume）
+     */
+    private fun detachCardView(clearCurrent: Boolean) {
         cardView?.let { view ->
             runCatching { windowManager?.removeViewImmediate(view) }
                 .onFailure { Log.w(TAG, "removeView 失败", it) }
         }
         cardView = null
-        current = null
+        if (clearCurrent) current = null
         refreshStatus()
     }
+
+    private fun removeCardView() = detachCardView(clearCurrent = true)
 
     /**
      * 【待真机验证】WindowManager 布局参数：
@@ -229,7 +268,7 @@ class FloatingOverlayService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            // 【待真机验证】Android 14 前台服务类型 specialUse 需清单声明 subtype 与权限。
+            // Android 14 起 specialUse 前台服务必须显式指定类型，否则抛 SecurityException
             startForeground(
                 NOTIFICATION_ID,
                 notification,
@@ -242,8 +281,9 @@ class FloatingOverlayService : Service() {
 
     private fun refreshStatus() {
         OverlayBridge.setRuntimeState(
+            context = this,
             granted = OverlayPermission.canDrawOverlays(this),
-            running = isRunning && cardView != null
+            running = isRunning && cardView != null && !paused
         )
     }
 

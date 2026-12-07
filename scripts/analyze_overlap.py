@@ -8,7 +8,6 @@
 import console_utf8  # noqa: F401
 
 import csv
-import os
 import sys
 
 

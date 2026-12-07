@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  悬浮词卡宿主的主题：无标题栏、全透明、窗口不抢焦点。
+  宿主 Activity 本身没有界面，只在被拉起时短暂显示；透明主题保证它不会
+  在用户眼前闪一块白底，也不会挡住下层的其他应用。
+-->
+<resources>
+    <style name="Theme.OverlayHost" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowContentOverlay">@null</item>
+    </style>
+</resources>

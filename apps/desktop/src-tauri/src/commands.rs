@@ -1,9 +1,16 @@
 /**
- * Tauri IPC 命令集合：前端通过 invoke() 调用
+ * Tauri IPC 命令集合：前端通过 invoke() 调用。
+ *
+ * 与浮动窗口相关的命令只在桌面端注册（见 lib.rs 的 invoke_handler）：
+ * 移动端没有 pet/main 两个 WebviewWindow，也没有点击穿透概念，
+ * 前端在这些平台上不会调用它们。
  */
-use crate::overlay::{self, HitRegion, HIT_REGIONS};
 use crate::tts;
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow, LogicalSize, Size};
+#[cfg(desktop)]
+use crate::overlay::{self, HitRegion, HIT_REGIONS};
+use tauri::AppHandle;
+#[cfg(desktop)]
+use tauri::{Emitter, LogicalSize, Manager, Size, WebviewWindow};
 
 /// 首次启动把内置词库导入运行时库（不覆盖已有复习数据）。
 /// 由前端 initDb() 显式调用，避免 setup 阶段的异步时序问题。
@@ -15,6 +22,7 @@ pub async fn ensure_wordbook(app: AppHandle) -> Result<(), String> {
 /// 显示悬浮窗并启动命中检测（前端就绪后调用）。
 /// 关键：命中检测会让窗口全穿透，只能作用于 pet 浮窗；
 /// 若被 main 设置窗口误调用，设置页会变得完全点不动。
+#[cfg(desktop)]
 #[tauri::command]
 pub fn show_pet_window(window: WebviewWindow) -> Result<(), String> {
     if window.label() != "pet" {
@@ -27,6 +35,7 @@ pub fn show_pet_window(window: WebviewWindow) -> Result<(), String> {
 }
 
 /// 隐藏悬浮窗到托盘
+#[cfg(desktop)]
 #[tauri::command]
 pub fn hide_pet_window(window: WebviewWindow) -> Result<(), String> {
     window.hide().map_err(|e| e.to_string())
@@ -152,7 +161,7 @@ fn dir_matches(install_location: &str, target_dir: &std::path::Path) -> bool {
             .trim()
             .trim_matches('"')
             .trim_end_matches(['\\', '/'])
-            .eq_ignore_ascii_case(&target_dir.to_string_lossy().trim_end_matches(['\\', '/'])),
+            .eq_ignore_ascii_case(target_dir.to_string_lossy().trim_end_matches(['\\', '/'])),
     }
 }
 
@@ -166,9 +175,18 @@ fn parse_uninstall_command(raw: &str) -> Option<UninstallCommand> {
         let args = raw[end + 1..].split_whitespace().map(str::to_string).collect();
         return Some(UninstallCommand::Executable(path, args));
     }
-    let mut parts = raw.split_whitespace();
-    let program = parts.next()?;
-    let args: Vec<String> = parts.map(str::to_string).collect();
+    // 未加引号但路径含空格（如 C:\Program Files\x\uninstall.exe /S）：
+    // 不能按空白切，否则路径会被截断成 C:\Program，必须从 .exe 处切开。
+    let (program, rest) = match exe_boundary(raw) {
+        Some((program, rest)) => (program, rest),
+        None => {
+            let mut parts = raw.split_whitespace();
+            let program = parts.next()?;
+            let rest = raw[program.len()..].to_string();
+            (program.to_string(), rest)
+        }
+    };
+    let args: Vec<String> = rest.split_whitespace().map(str::to_string).collect();
     if program.eq_ignore_ascii_case("msiexec.exe") {
         let index = args.iter().position(|arg| {
             arg.get(..2).is_some_and(|prefix| prefix.eq_ignore_ascii_case("/x")) && arg.len() > 2
@@ -179,6 +197,15 @@ fn parse_uninstall_command(raw: &str) -> Option<UninstallCommand> {
         }
     }
     Some(UninstallCommand::Executable(std::path::PathBuf::from(program), args))
+}
+
+/// 在未加引号的命令行里找可执行文件边界：返回 (可执行文件, 其后的参数部分)。
+/// 找第一个 `.exe`（大小写不敏感）并在其后切开；找不到返回 None。
+#[cfg(target_os = "windows")]
+fn exe_boundary(raw: &str) -> Option<(String, String)> {
+    let lower = raw.to_ascii_lowercase();
+    let index = lower.find(".exe")? + ".exe".len();
+    Some((raw[..index].to_string(), raw[index..].to_string()))
 }
 
 #[cfg(target_os = "windows")]
@@ -211,13 +238,14 @@ mod uninstall_tests {
     #[test]
     fn matches_install_directory_with_trailing_separator() {
         let dir = std::env::current_dir().unwrap();
-        // 使用正斜杠尾部分隔符，验证 Windows 路径规范化。("{}\\\", dir.display());
+        // 使用正斜杠尾部分隔符，验证 Windows 路径规范化
         let with_separator = format!("{}/", dir.display());
         assert!(dir_matches(&with_separator, &dir));
     }
 }
 
 /// 手动设置全窗口穿透（仅供 pet 浮窗使用，禁止作用于普通窗口）
+#[cfg(desktop)]
 #[tauri::command]
 pub fn set_clickthrough(window: WebviewWindow, on: bool) -> Result<(), String> {
     if window.label() != "pet" {
@@ -227,6 +255,7 @@ pub fn set_clickthrough(window: WebviewWindow, on: bool) -> Result<(), String> {
 }
 
 /// 切换浮窗置顶（与点击穿透解耦）：关掉后浮窗不再压住其他程序窗口
+#[cfg(desktop)]
 #[tauri::command]
 pub fn set_pinned(window: WebviewWindow, on: bool) -> Result<(), String> {
     if window.label() != "pet" {
@@ -237,6 +266,7 @@ pub fn set_pinned(window: WebviewWindow, on: bool) -> Result<(), String> {
 
 /// 前端上报可交互矩形（窗口内 CSS 逻辑坐标，由 overlay 换算成屏幕物理坐标）
 /// 前端在布局变化/窗口缩放时调用，例如卡片区域、按钮区域
+#[cfg(desktop)]
 #[tauri::command]
 pub fn set_hit_regions(regions: Vec<HitRegion>) -> Result<(), String> {
     let mut guard = HIT_REGIONS.lock().map_err(|e| e.to_string())?;
@@ -247,6 +277,7 @@ pub fn set_hit_regions(regions: Vec<HitRegion>) -> Result<(), String> {
 /// 隐藏设置窗口，并通知浮窗恢复置顶。
 /// 程序化 hide() 不会触发 CloseRequested，浮窗收不到恢复信号，
 /// 因此设置页的「关闭设置窗口」按钮统一走这个命令。
+#[cfg(desktop)]
 #[tauri::command]
 pub fn hide_settings_window(app: AppHandle) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("main") {
@@ -439,6 +470,7 @@ pub fn clear_tokens(app: AppHandle) -> Result<(), String> {
 
 /// 切换词卡浮窗形态：竖版 320x440 / 横版 480x240（逻辑像素，DPI 无关）。
 /// 只作用于 pet 窗口；尺寸变化后前端 resize 事件会重算命中区。
+#[cfg(desktop)]
 #[tauri::command]
 pub fn set_pet_shape(window: WebviewWindow, wide: bool) -> Result<(), String> {
     if window.label() != "pet" {

@@ -225,26 +225,112 @@ pub fn overlay_permission_status(app: AppHandle) -> Result<OverlayStatus, String
     read_status(&app)
 }
 
+/// 写入一条控制指令，并（仅 Android）把宿主 Activity 拉起来执行。
+///
+/// 为什么必须拉起 Activity：Android 12 起后台不能启动前台服务，
+/// 悬浮窗服务（FloatingOverlayService）只允许由处于前台的 Activity 通过
+/// startForegroundService 启动。只写 control.json 的话没有任何前台上下文，
+/// 服务永远不会被创建——这正是之前「点了启动但悬浮窗不出现」的原因。
+///
+/// 拉起方式：借 tauri 的 runtime handle 把调用投递到 Android 主线程，
+/// 在主线程上拿到当前 Activity 再 startActivity（后台线程启动 Activity 会被系统拒绝）。
+#[cfg(target_os = "android")]
+fn dispatch_control(app: &AppHandle, command: &str) -> Result<(), String> {
+    let dir = overlay_dir(app)?;
+    write_control(app, command, next_control_seq(&dir))?;
+
+    let action = match command {
+        "stop" => "STOP",
+        _ => "START",
+    };
+    launch_host_activity(app, action)
+}
+
+/// 在主线程上拉起宿主 Activity。
+/// 只认 START / STOP 两个动作：permission 由 Activity 自己在 onResume 里复查授权，
+/// 不需要额外拉起；refresh/pause/resume 由服务侧的 OverlayEventBus 处理。
+#[cfg(target_os = "android")]
+fn launch_host_activity(app: &AppHandle, action: &'static str) -> Result<(), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let runtime_handle = app.runtime_handle.clone();
+    runtime_handle.run_on_android_context(move |env, activity, _webview| {
+        let result = call_kotlin_dispatch(env, activity, action);
+        let _ = tx.send(result);
+    });
+
+    match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => Err("悬浮窗宿主拒绝了启动请求（是否已授予悬浮窗权限？）".to_string()),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Err("等待悬浮窗宿主启动超时".to_string()),
+    }
+}
+
+/// 调用 com.zhuomiancidian.overlay.OverlayNative.dispatch(Context, String): boolean
+#[cfg(target_os = "android")]
+fn call_kotlin_dispatch(
+    env: &mut jni::JNIEnv<'_>,
+    activity: &jni::objects::JObject<'_>,
+    action: &str,
+) -> Result<bool, String> {
+    use jni::objects::{JValue, JString};
+
+    const CLASS: &str = "com/zhuomiancidian/overlay/OverlayNative";
+
+    let class = env
+        .find_class(CLASS)
+        .map_err(|e| format!("找不到悬浮窗宿主类（android-native 模块是否已链接？）: {e}"))?;
+    let action_str = env
+        .new_string(action)
+        .map_err(|e| format!("构造指令字符串失败: {e}"))?;
+
+    let called = env.call_static_method(
+        class,
+        "dispatch",
+        "(Landroid/content/Context;Ljava/lang/String;)Z",
+        &[
+            JValue::Object(activity),
+            JValue::Object(&JString::from(action_str)),
+        ],
+    );
+
+    match called {
+        Ok(value) => value
+            .z()
+            .map_err(|e| format!("读取宿主返回值失败: {e}")),
+        Err(err) => {
+            // JNI 异常必须清掉，否则后续所有 JNI 调用都会失败
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
+            Err(format!("调用悬浮窗宿主失败: {err}"))
+        }
+    }
+}
+
+/// 桌面端没有 Android 宿主：只保留控制文件写入（命令本身会先被 ensure_android 拒绝）
+#[cfg(not(target_os = "android"))]
+fn dispatch_control(app: &AppHandle, command: &str) -> Result<(), String> {
+    let dir = overlay_dir(app)?;
+    write_control(app, command, next_control_seq(&dir))
+}
+
 #[tauri::command]
 pub fn request_overlay_permission(app: AppHandle) -> Result<(), String> {
     ensure_android()?;
-    let dir = overlay_dir(&app)?;
-    write_control(&app, "permission", next_control_seq(&dir))
+    dispatch_control(&app, "permission")
 }
 
 #[tauri::command]
 pub fn start_floating_overlay(app: AppHandle) -> Result<OverlayAck, String> {
     ensure_android()?;
-    let dir = overlay_dir(&app)?;
-    write_control(&app, "start", next_control_seq(&dir))?;
+    dispatch_control(&app, "start")?;
     Ok(OverlayAck { started: true })
 }
 
 #[tauri::command]
 pub fn stop_floating_overlay(app: AppHandle) -> Result<(), String> {
     ensure_android()?;
-    let dir = overlay_dir(&app)?;
-    write_control(&app, "stop", next_control_seq(&dir))
+    dispatch_control(&app, "stop")
 }
 
 /// 预取待复习卡：与 db/words.ts 的 listDueWords 等价。
@@ -343,6 +429,12 @@ fn append_event_lines(path: &Path, lines: &[String]) -> Result<(), String> {
 #[tauri::command]
 pub async fn drain_overlay_events(app: AppHandle) -> Result<DrainResult, String> {
     ensure_android()?;
+    // 先把上一轮没并回去的快照捞回来，再隔离新文件：顺序反了会把旧事件排到新事件之后
+    if let Ok(count) = recover_processing_snapshots(&app) {
+        if count > 0 {
+            eprintln!("[悬浮窗] 已恢复 {count} 条上次未落库的评分事件");
+        }
+    }
     let dir = overlay_dir(&app)?;
     let path = dir.join("review_events.jsonl");
 
@@ -414,19 +506,63 @@ pub async fn drain_overlay_events(app: AppHandle) -> Result<DrainResult, String>
     }
     .await;
 
-    match outcome {
-        Ok((drained, failed, failed_lines)) => {
-            // 失败行 append 回主文件（不覆盖：期间可能有 Kotlin 新写的行）。
-            append_event_lines(&path, &failed_lines)?;
+    // 回写失败（磁盘满、文件被占用）时快照要留着：删掉就等于丢评分，
+    // 下一次启动由 recover_processing_snapshots 重新并回主文件。
+    let (result, lines_to_restore) = match outcome {
+        Ok((drained, failed, failed_lines)) => (Ok(DrainResult { drained, failed }), failed_lines),
+        Err(err) => {
+            let all: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
+            (Err(err), all)
+        }
+    };
+
+    // 失败行 append 回主文件（不覆盖：期间可能有 Kotlin 新写的行）
+    match append_event_lines(&path, &lines_to_restore) {
+        Ok(()) => {
             let _ = fs::remove_file(&snapshot);
-            Ok(DrainResult { drained, failed })
         }
         Err(err) => {
-            // 任何 DB 错误：快照全部行回写主文件，保证不丢评分。
-            let all: Vec<String> = lines.iter().map(|l| (*l).to_string()).collect();
-            append_event_lines(&path, &all)?;
-            let _ = fs::remove_file(&snapshot);
-            Err(err)
+            // 快照留在原处，下次 drain 前会被恢复再处理
+            let hint = format!("事件已保留在 {} 待重试", snapshot.display());
+            return Err(match result {
+                Err(db_err) => format!("{db_err}；{hint}"),
+                Ok(_) => format!("{err}；{hint}"),
+            });
         }
     }
+    result
+}
+
+/// 把上次没能并回主文件的快照（review_events.processing-*）重新并入主文件。
+/// drain 在「DB 处理出错」或「回写失败」时刻意留下快照，这里负责补做；
+/// 顺序保持快照内原有行序，避免同一词的评分顺序被调换。
+pub fn recover_processing_snapshots(app: &AppHandle) -> Result<usize, String> {
+    let dir = overlay_dir(app)?;
+    let main_path = dir.join("review_events.jsonl");
+    let mut recovered = 0usize;
+
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(format!("扫描悬浮窗事件目录失败: {err}")),
+    };
+
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("review_events.processing-") {
+            continue;
+        }
+        let snapshot = entry.path();
+        let content = fs::read_to_string(&snapshot).unwrap_or_default();
+        let lines: Vec<String> = content
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_string)
+            .collect();
+        if append_event_lines(&main_path, &lines).is_ok() {
+            let _ = fs::remove_file(&snapshot);
+            recovered += lines.len();
+        }
+    }
+    Ok(recovered)
 }

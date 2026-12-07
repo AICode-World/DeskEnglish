@@ -18,6 +18,21 @@ export interface RuntimeConfig {
   accessTtl: number;
   /** refresh token 有效期（秒） */
   refreshTtl: number;
+  /** 服务端代理 AI 释义用的上游地址与模型 */
+  aiBaseUrl: string;
+  aiModel: string;
+  /** 每用户每日调用次数 / token 数上限 */
+  aiDailyCallLimit: number;
+  aiDailyTokenLimit: number;
+}
+
+/**
+ * 读一个正整数配置项。写成数字以外的值（如 `AI_DAILY_CALL_LIMIT=abc`）时
+ * 回落默认值：直接 Number() 会得到 NaN，比较永远为 false，限流等于被关掉。
+ */
+function readPositiveNumber(raw: string | undefined, fallback: number): number {
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 }
 
 /**
@@ -40,8 +55,12 @@ export function readConfig(env: Record<string, string | undefined> = process.env
   return {
     isProduction,
     jwtSecret: secret || DEV_JWT_SECRET,
-    accessTtl: Number(env.JWT_ACCESS_TTL ?? 7200),
-    refreshTtl: Number(env.JWT_REFRESH_TTL ?? 2592000),
+    accessTtl: readPositiveNumber(env.JWT_ACCESS_TTL, 7200),
+    refreshTtl: readPositiveNumber(env.JWT_REFRESH_TTL, 2592000),
+    aiBaseUrl: env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com',
+    aiModel: env.DEEPSEEK_MODEL?.trim() || 'deepseek-chat',
+    aiDailyCallLimit: readPositiveNumber(env.AI_DAILY_CALL_LIMIT, 100),
+    aiDailyTokenLimit: readPositiveNumber(env.AI_DAILY_TOKEN_LIMIT, 500000),
   };
 }
 

@@ -11,13 +11,16 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index';
 import { aiUsage } from '@desk-english/shared/schema';
 import { aiExplainSchema } from '@desk-english/shared/contracts';
+import { AI_SYSTEM_PROMPT, buildExplainPrompt } from '@desk-english/shared/ai-prompt';
+import { config } from '../config';
 
 export const aiRoutes = new Hono<{ Variables: AuthVariables }>();
 
-const DEEPSEEK_BASE = process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com';
-const DEEPSEEK_MODEL = process.env.DEEPSEEK_MODEL ?? 'deepseek-chat';
-const DAILY_CALL_LIMIT = Number(process.env.AI_DAILY_CALL_LIMIT ?? 100);
-const DAILY_TOKEN_LIMIT = Number(process.env.AI_DAILY_TOKEN_LIMIT ?? 500000);
+// 上游地址、模型与配额阈值走启动期校验过的配置（见 config.ts），不在模块加载期各读各的 env
+const DEEPSEEK_BASE = config.aiBaseUrl;
+const DEEPSEEK_MODEL = config.aiModel;
+const DAILY_CALL_LIMIT = config.aiDailyCallLimit;
+const DAILY_TOKEN_LIMIT = config.aiDailyTokenLimit;
 
 /** 今日日期 YYYY-MM-DD（本地时区） */
 function today(): string {
@@ -63,9 +66,8 @@ aiRoutes.post('/explain', zValidator('json', aiExplainSchema), async (c) => {
   await consumeQuota(userId);
 
   const { word, context } = c.req.valid('json');
-  const prompt = context
-    ? `请解释英语单词 "${word}" 的含义、常见用法，并结合语境"${context}"给出 1 个例句。用中文回答，简洁明了。`
-    : `请解释英语单词 "${word}" 的含义、常见用法，并给出 1 个例句。用中文回答，简洁明了。`;
+  // 与客户端直连通道共用同一份提示词，换通道不改变回答风格
+  const prompt = buildExplainPrompt(word, context);
 
   return streamSSE(c, async (stream) => {
     try {
@@ -79,7 +81,7 @@ aiRoutes.post('/explain', zValidator('json', aiExplainSchema), async (c) => {
           model: DEEPSEEK_MODEL,
           stream: true,
           messages: [
-            { role: 'system', content: '你是一位专业的英语词汇老师。' },
+            { role: 'system', content: AI_SYSTEM_PROMPT },
             { role: 'user', content: prompt },
           ],
         }),

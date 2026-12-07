@@ -20,8 +20,9 @@ android {
     defaultConfig {
         // 与 tauri.android.conf.json 的 minSdkVersion = 24 保持一致。
         minSdk = 24
-        // library 的 targetSdk 由 app 模块最终决定，这里显式声明仅为对齐 CI 的 34。
-        targetSdk = 34
+        // 不要在这里写 targetSdk：com.android.library 没有该 DSL 属性
+        // （AGP 8+ 且模块无 baseExtension，KTS 脚本编译期即报 Unresolved reference），
+        // targetSdk 只由 app 模块决定；库模块的消费方也在 app 里。
     }
 
     compileOptions {

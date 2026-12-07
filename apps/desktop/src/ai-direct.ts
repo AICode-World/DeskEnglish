@@ -6,15 +6,9 @@
  * 代价是拿不到流式响应，所以这里一次性回调整段文本，UI 上表现为先「正在生成」再出结果。
  */
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
+import { AI_SYSTEM_PROMPT, buildExplainPrompt } from '@desk-english/shared/ai-prompt';
 import { AiError } from './api';
 import { joinUrl, type AiLocalConfig } from './ai-config';
-
-/** 与提示词保持一致：服务端代理用同一套话术，换通道不改变回答风格 */
-function buildPrompt(word: string, context?: string): string {
-  return context
-    ? `请解释英语单词 "${word}" 的含义、常见用法，并结合语境"${context}"给出 1 个例句。用中文回答，简洁明了。`
-    : `请解释英语单词 "${word}" 的含义、常见用法，并给出 1 个例句。用中文回答，简洁明了。`;
-}
 
 /** 把厂商的 HTTP 状态码翻译成用户能照着做的提示 */
 function mapStatusError(status: number): AiError {
@@ -61,7 +55,7 @@ export async function aiExplainDirect(
 ): Promise<void> {
   const isAnthropic = config.protocol === 'anthropic';
   const url = joinUrl(config.baseUrl, isAnthropic ? '/messages' : '/chat/completions');
-  const prompt = buildPrompt(word, context);
+  const prompt = buildExplainPrompt(word, context);
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (isAnthropic) {
@@ -75,14 +69,14 @@ export async function aiExplainDirect(
     ? {
         model: config.model,
         max_tokens: 512,
-        system: '你是一位专业的英语词汇老师。',
+        system: AI_SYSTEM_PROMPT,
         messages: [{ role: 'user', content: prompt }],
       }
     : {
         model: config.model,
         stream: false,
         messages: [
-          { role: 'system', content: '你是一位专业的英语词汇老师。' },
+          { role: 'system', content: AI_SYSTEM_PROMPT },
           { role: 'user', content: prompt },
         ],
       };

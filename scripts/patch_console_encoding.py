@@ -5,7 +5,6 @@ print 中文会抛 UnicodeEncodeError。这里在每个脚本的非 docstring �
 插入 `import console_utf8`，利用其导入副作用修正 stdout 编码。
 """
 import os
-import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

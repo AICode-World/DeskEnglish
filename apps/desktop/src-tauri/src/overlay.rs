@@ -41,6 +41,12 @@ mod desktop_impl {
     /// 当前是否处于穿透模式（按住左键拖动时保留命中模式）
     static CLICKTHROUGH: Mutex<bool> = Mutex::new(false);
 
+    /// 取锁时容忍中毒：命中检测线程每 40ms 取一次锁，任何一次 panic 都会让锁永久中毒，
+    /// 之后 `unwrap()` 会次次 panic，浮窗等于彻底失效；这里退化为继续用旧数据。
+    fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// 命中检测线程只启动一次，重复调用不会叠加轮询线程
     static LOOP_RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -60,7 +66,7 @@ mod desktop_impl {
         on: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         window.set_ignore_cursor_events(on)?;
-        *CLICKTHROUGH.lock().unwrap() = on;
+        *lock_unpoisoned(&CLICKTHROUGH) = on;
         Ok(())
     }
 
@@ -121,7 +127,7 @@ mod desktop_impl {
         let scale = window.scale_factor().unwrap_or(1.0).max(f64::EPSILON);
         let lx = (cx - origin.x as f64) / scale;
         let ly = (cy - origin.y as f64) / scale;
-        HIT_REGIONS.lock().unwrap().iter().any(|r| {
+        lock_unpoisoned(&HIT_REGIONS).iter().any(|r| {
             lx >= r.x as f64
                 && lx <= (r.x + r.width) as f64
                 && ly >= r.y as f64
@@ -147,7 +153,7 @@ mod desktop_impl {
                 continue;
             };
             let inside = cursor_in_hit_region(&window, pos.x, pos.y);
-            let through = *CLICKTHROUGH.lock().unwrap();
+            let through = *lock_unpoisoned(&CLICKTHROUGH);
             if through && inside {
                 let _ = apply_clickthrough(&window, false);
             } else if !through && !inside {
@@ -160,45 +166,7 @@ mod desktop_impl {
 #[cfg(desktop)]
 pub use desktop_impl::{apply_clickthrough, init_pet_window, set_pinned, spawn_hit_test_loop};
 
-// ══════════════════════════════════════════════════════════
-// 移动端：空实现，保持接口一致
-// ══════════════════════════════════════════════════════════
-
-#[cfg(mobile)]
-mod mobile_impl {
-    use tauri::WebviewWindow;
-
-    /// 移动端没有桌面浮窗，无需初始化。
-    /// 函数保留是为了与桌面端接口一致（commands.rs 的无条件引用）。
-    #[allow(dead_code)]
-    pub fn init_pet_window(_window: &WebviewWindow) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(())
-    }
-
-    /// 移动端没有点击穿透概念
-    pub fn apply_clickthrough(
-        _window: &WebviewWindow,
-        _on: bool,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(())
-    }
-
-    /// 移动端窗口层级由系统管理，置顶开关空实现
-    pub fn set_pinned(
-        _window: &WebviewWindow,
-        _on: bool,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(())
-    }
-
-    /// 移动端不启动命中检测循环
-    pub fn spawn_hit_test_loop(_window: WebviewWindow) {}
-}
-
-// init_pet_window 只在桌面端 setup 中调用，移动端未被使用，
-// 因此单独用 allow 抑制，不能影响其他两个函数。
-#[cfg(mobile)]
-#[allow(unused_imports)]
-pub use mobile_impl::init_pet_window;
-#[cfg(mobile)]
-pub use mobile_impl::{apply_clickthrough, set_pinned, spawn_hit_test_loop};
+// 移动端没有桌面浮窗：本模块的四个函数只在 `#[cfg(desktop)]` 下编译。
+// commands.rs 里引用它们的命令在移动端不注册（见 lib.rs 的 invoke_handler），
+// 前端调用时拿到的是 Tauri 的 no such command，与 android_overlay_bridge
+// 明确返回 BRIDGE_UNAVAILABLE 的口径一致。

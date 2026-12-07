@@ -2,3 +2,4 @@
 export * from './schema';
 export * from './contracts';
 export * from './sync';
+export * from './ai-prompt';

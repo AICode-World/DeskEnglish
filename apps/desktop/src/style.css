@@ -149,28 +149,6 @@ html, body, #app {
   color: var(--ink-3);
   letter-spacing: 0.02em;
 }
-.drag-handle .menu-dots {
-  -webkit-app-region: no-drag;
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  border: none;
-  background: transparent;
-  color: var(--ink-4);
-  font-size: 16px;
-  line-height: 1;
-  padding: 0;
-  border-radius: 6px;
-  transition: color 0.15s, background 0.15s;
-}
-.drag-handle .menu-dots:hover {
-  color: var(--brand-text);
-  background: var(--brand-soft);
-}
-
 /* ---------- 主体：单词区（视觉焦点） ---------- */
 .word-stage {
   flex: 1;

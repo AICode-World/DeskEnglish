@@ -2,7 +2,8 @@
  * 认证路由：注册、登录、发送验证码、重置密码、刷新 token
  * 支持 邮箱/手机号 × 密码/验证码 四种组合
  */
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { zValidator } from '@hono/zod-validator';
 import { and, eq, or } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -28,11 +29,11 @@ import { sendVerifyCode, verifyCode } from '../services/verify-code';
 export const authRoutes = new Hono();
 
 /** 统一错误响应 */
-const fail = (c: any, status: number, message: string, error = 'AUTH_ERROR') =>
+const fail = (c: Context, status: ContentfulStatusCode, message: string, error = 'AUTH_ERROR') =>
   c.json({ error, message }, status);
 
 /** 验证码通道关闭时的统一回应：明确告诉客户端「别走这条路」，而不是含糊报错 */
-const codeDisabled = (c: any) =>
+const codeDisabled = (c: Context) =>
   fail(c, 403, '验证码登录暂未开放，请使用密码登录', 'CODE_LOGIN_DISABLED');
 
 /** 根据标识（邮箱或手机号）查用户 */
@@ -130,7 +131,8 @@ authRoutes.post('/register', zValidator('json', registerSchema), async (c) => {
 authRoutes.post('/login', zValidator('json', loginSchema), async (c) => {
   const body = c.req.valid('json');
   const user = await findUserBy(body);
-  if (!user) return fail(c, 404, '账号不存在，请先注册', 'USER_NOT_FOUND');
+  // 账号不存在与密码错误给同一响应，避免用登录接口枚举已注册的邮箱/手机号
+  if (!user) return fail(c, 401, '账号或密码不正确', 'INVALID_CREDENTIALS');
   if (user.status !== 'active') return fail(c, 403, '账号已被禁用', 'ACCOUNT_DISABLED');
 
   if (body.code && !VERIFY_CODE_ENABLED) return codeDisabled(c);
@@ -142,7 +144,7 @@ authRoutes.post('/login', zValidator('json', loginSchema), async (c) => {
     if (!ok) return fail(c, 400, '验证码错误或已过期', 'INVALID_CODE');
   } else if (body.password) {
     const ok = await verifyPassword(user.passwordHash, body.password);
-    if (!ok) return fail(c, 401, '密码错误', 'INVALID_PASSWORD');
+    if (!ok) return fail(c, 401, '账号或密码不正确', 'INVALID_CREDENTIALS');
   } else {
     return fail(c, 400, '需要提供密码或验证码', 'MISSING_CREDENTIAL');
   }

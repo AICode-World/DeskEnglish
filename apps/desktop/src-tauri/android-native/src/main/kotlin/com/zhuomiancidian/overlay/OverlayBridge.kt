@@ -57,6 +57,9 @@ object OverlayBridge {
         return listOf(ctx.filesDir.resolve(DIR_NAME), ctx.dataDir.resolve(DIR_NAME))
     }
 
+    /**
+     * 取读文件的目录：一旦确定就固定下来，读取侧按同一目录走，避免两个候选目录各读到一半。
+     */
     fun overlayDir(context: Context): File {
         activeDir?.let { return it }
         val dirs = candidateDirs(context)
@@ -145,10 +148,15 @@ object OverlayBridge {
         return command to seq
     }
 
-    /** 回写 status.json；同目录临时文件 + rename，前端轮询不会读到半截 JSON。 */
-    fun setRuntimeState(granted: Boolean, running: Boolean) {
-        val ctx = appContext ?: return
-        val dir = overlayDir(ctx)
+    /**
+     * 回写 status.json；同目录临时文件 + rename，前端轮询不会读到半截 JSON。
+     *
+     * @param context 用服务自身的 Context 调用：状态可能在服务启动前（尚未 attach）
+     *   就要写一次，此时没有缓存目录可用。
+     */
+    fun setRuntimeState(context: Context, granted: Boolean, running: Boolean) {
+        val dir = writableDir(context)
+        appContext?.let { activeDir = dir }
         runCatching {
             val tmp = dir.resolve("$STATUS_FILE.tmp")
             tmp.writeText(OverlayJson.statusToJson(granted, running, lastSeq), Charsets.UTF_8)
@@ -171,12 +179,29 @@ object OverlayBridge {
         )
         appContext?.let { ctx ->
             runCatching {
-                overlayDir(ctx).resolve(EVENTS_FILE)
+                writableDir(ctx).resolve(EVENTS_FILE)
                     .appendText(OverlayJson.eventToJson(event) + "\n", Charsets.UTF_8)
             }.onFailure { Log.e(TAG, "追加 review_events.jsonl 失败", it) }
         }
         pendingSyncCount++
         return event
+    }
+
+    /**
+     * 写文件用的目录（status.json / review_events.jsonl）。
+     * 与读目录分开：写侧必须跟着「Rust 实际在用哪个目录」走，
+     * 优先选已有 control.json / cards.json 的候选目录，都没有才退回 filesDir。
+     */
+    private fun writableDir(context: Context): File {
+        val dirs = candidateDirs(context)
+        dirs.firstOrNull { d ->
+            d.resolve(CONTROL_FILE).exists() || d.resolve(CARDS_FILE).exists()
+        }?.let { fresh ->
+            activeDir = fresh
+            fresh.mkdirs()
+            return fresh
+        }
+        return overlayDir(context)
     }
 
     /** 使用 Android 平台自带 org.json，避免为几个字段引入 Gson/Moshi 依赖。 */

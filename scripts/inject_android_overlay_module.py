@@ -17,6 +17,8 @@
   settings.gradle     -> include ':android-native' + projectDir 指向 src-tauri/android-native
   app/build.gradle.kts -> dependencies 内 implementation(project(":android-native"))
                           compileSdk / targetSdk 由模板的 37 降到 34（CI 只装了 android-34）
+  gradle.properties   -> 保持 AGP 9 对旧版模板 DSL / Variant API / Kotlin 插件的兼容，
+                          直到 Tauri 模板与 kotlin-android 插件完成 AGP 9 迁移
 """
 from __future__ import annotations
 
@@ -78,6 +80,34 @@ def inject_settings(text: str) -> tuple[str, list[str]]:
     return text, steps
 
 
+COMPAT_FLAGS = {
+    # AGP 9 默认启用新 DSL；生成的旧模板与独立 library 模块仍用旧接口。
+    "android.newDsl": "false",
+    # Kotlin Android 插件和 Tauri 模板仍调用 testVariants / unitTestVariants。
+    "android.enableLegacyVariantApi": "true",
+    # 关闭内置 Kotlin，才能继续应用 org.jetbrains.kotlin.android 插件。
+    "android.builtInKotlin": "false",
+}
+
+
+def inject_gradle_properties(text: str) -> tuple[str, list[str]]:
+    """给 AGP 9 补旧模板兼容开关；幂等，且强制覆盖错误的 true 值。"""
+    changed: list[str] = []
+    lines = text.splitlines()
+    for key, value in COMPAT_FLAGS.items():
+        pattern = re.compile(rf"^\s*{re.escape(key)}\s*=.*$")
+        index = next((i for i, line in enumerate(lines) if pattern.match(line)), None)
+        target = f"{key}={value}"
+        if index is None:
+            lines.append(target)
+            changed.append(f"新增 {key}={value}")
+        elif lines[index].strip() != target:
+            lines[index] = target
+            changed.append(f"修正 {lines[index]}")
+    result = "\n".join(lines).rstrip() + "\n"
+    return result, changed
+
+
 def inject_build(text: str) -> tuple[str, list[str]]:
     """app/build.gradle.kts：降 SDK 版本 + 链接 android-native。幂等。"""
     steps: list[str] = []
@@ -124,8 +154,16 @@ def main() -> int:
     if updated_gradle != original_gradle:
         gradle.write_text(updated_gradle, encoding="utf-8")
 
+    properties = android_dir / "gradle.properties"
+    if not properties.is_file():
+        raise SystemExit(f"找不到 {properties}，无法注入 AGP 9 兼容配置")
+    original_properties = properties.read_text(encoding="utf-8")
+    updated_properties, properties_steps = inject_gradle_properties(original_properties)
+    if updated_properties != original_properties:
+        properties.write_text(updated_properties, encoding="utf-8")
+
     print(f"已处理 {android_dir}（原生模块: {module_dir}）:")
-    for s in settings_steps + gradle_steps:
+    for s in settings_steps + gradle_steps + properties_steps:
         print(f"  - {s}")
     return 0
 

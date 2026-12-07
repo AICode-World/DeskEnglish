@@ -69,8 +69,3 @@ export interface SyncResponse {
 export function makeEventId(deviceId: string, localSeq: number): string {
   return `${deviceId}-${localSeq}`;
 }
-
-/** 空同步请求（首次同步/仅下拉） */
-export function emptySyncRequest(deviceId: string, lastSyncAt = 0): SyncRequest {
-  return { deviceId, lastSyncAt, events: [], settingChanges: [] };
-}

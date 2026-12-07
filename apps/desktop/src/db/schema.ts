@@ -51,12 +51,6 @@ export async function createTables(database: SqlExecutor): Promise<void> {
       local_seq       INTEGER DEFAULT 0
     )
   `);
-  await database.execute(`
-    CREATE TABLE IF NOT EXISTS english_study_wordbook (
-      word_id    TEXT PRIMARY KEY,
-      added_at   INTEGER NOT NULL,
-      note       TEXT,
-      FOREIGN KEY (word_id) REFERENCES english_study_words(id)
-    )
-  `);
+  // 生词本（english_study_wordbook）尚未有界面入口，等做功能时再加表，
+  // 否则会留一张永远没人读写的空表。
 }

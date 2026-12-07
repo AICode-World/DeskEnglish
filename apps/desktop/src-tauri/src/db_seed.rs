@@ -85,8 +85,9 @@ async fn merge_seed_schema(
     let has = |c: &str| cols.contains(c);
 
     // 逐列构造 SELECT 表达式，缺列用常量兜底。
-    // 前端 WordRow.phonetic 读的是 phonetic 列，所以这里必须保证 phonetic 有值：
-    // 新词库只有 phonetic_uk/phonetic_us，需要回填到 phonetic。
+    // 前端 WordRow.phonetic 读的是 phonetic 列，缺列会让卡片读音整列空白：
+    // 新词库只有 phonetic_uk/phonetic_us，这里尽量回填到 phonetic；
+    // 三列都没有时写入空串（前端按「无音标」隐藏该行，不动类型）。
     let phonetic_expr = match (has("phonetic"), has("phonetic_uk")) {
         (true, true) => "COALESCE(NULLIF(phonetic, ''), phonetic_uk, '')".to_string(),
         (true, false) => "COALESCE(phonetic, '')".to_string(),
@@ -301,8 +302,9 @@ pub async fn ensure_wordbook(app: &AppHandle) -> Result<(), String> {
         }
 
         // 全量刷新时，先删除该词库旧词再重新导入。
-        // 用户的复习记录通过 word_id 关联；id 基于单词本身（如 cet4_full-abandon），
-        // 只要单词还在词库里，复习进度就能保留下来。
+        // 用户的复习记录通过 word_id 关联，只有 id 形如「词库标签-小写单词」时
+        // 才能保证「单词仍在库里 → 复习进度仍在」。内置词库与自定义导入词表都按这个
+        // 规则生成 id，所以删旧词再导入不会让单词的 id 发生变化。
         if need_full_refresh && existing_books.contains(default_book) {
             let _ = sqlx::query("DELETE FROM english_study_words WHERE book_tag = ?")
                 .bind(default_book)
