@@ -39,6 +39,8 @@ zip = "=2.1.6"
 # Android 没有等价 API，代码里退回应用私有目录（见 commands.rs 的凭据存储段）。
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
+# 直接读取 Unicode 注册表值，避免 reg.exe 控制台编码破坏中文安装路径
+winreg = "0.56"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["apple-native"] }

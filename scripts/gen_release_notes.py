@@ -101,18 +101,29 @@ def collect(prev: str | None, cur: str) -> list[tuple[str, str]]:
         spec = [f"{prev}..{cur}"]
     else:
         spec = ["-n", str(FALLBACK_COMMITS), cur]
-    out = git("log", "--no-merges", "--pretty=format:%s", *spec)
+    out = git("log", "--no-merges", "--pretty=format:%H%x09%s", *spec)
     items: list[tuple[str, str]] = []
-    seen: set[str] = set()
     for line in out.splitlines():
-        subject = CONTROL_RE.sub("", line).strip()
+        commit_hash, separator, subject = line.partition("\t")
+        subject = CONTROL_RE.sub("", subject if separator else commit_hash).strip()
         if not subject or IGNORE_RE.search(subject) or SECRET_RE.search(subject):
             continue
         match = TYPE_RE.match(subject)
         text = (match.group(2).strip() if match else subject)
-        if not text or text in seen:
+        if not text:
             continue
-        seen.add(text)
+        # 无规范前缀的历史提交不能按标题去重：三个「配置调整」可能是完全不同的改动。
+        # 附带改动文件名，让这类提交在 Release 里至少能看出实际范围。
+        if not match:
+            files = [
+                Path(name).name
+                for name in git("show", "--format=", "--name-only", commit_hash).splitlines()
+                if name.strip()
+            ]
+            if files:
+                preview = "、".join(files[:3])
+                suffix = f" 等 {len(files)} 个文件" if len(files) > 3 else ""
+                text = f"{text}（{preview}{suffix}）"
         items.append((subject, text))
     return items
 

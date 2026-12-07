@@ -1170,20 +1170,33 @@ async function openSettingsWindow(): Promise<void> {
   await settings.setFocus();
 }
 
-/**
- * 卸载：交给系统卸载程序完成（结束进程、删除文件、清注册表）。
- * 先说明会保留什么，再二次确认——用户点「卸载」通常是真想卸载，
- * 但也不该一点就无声消失，得让他知道学习记录的去向。
- */
+/** 卸载确认与失败提示统一使用应用内弹窗，避免系统原生对话框破坏整体风格 */
+const showUninstallDialog = ref(false);
+const uninstallPending = ref(false);
+const uninstallError = ref('');
+const cancelUninstallButton = ref<HTMLButtonElement | null>(null);
+
+function requestUninstall(): void {
+  uninstallError.value = '';
+  showUninstallDialog.value = true;
+  void nextTick(() => cancelUninstallButton.value?.focus());
+}
+
+function closeUninstallDialog(): void {
+  if (uninstallPending.value) return;
+  showUninstallDialog.value = false;
+  uninstallError.value = '';
+}
+
 async function uninstallApp(): Promise<void> {
-  const ok = window.confirm(
-    '确定要卸载桌面词点吗？\n\n卸载后程序文件会被删除，本地学习记录也会一并清除。'
-  );
-  if (!ok) return;
+  if (uninstallPending.value) return;
+  uninstallPending.value = true;
+  uninstallError.value = '';
   try {
     await invoke('uninstall_app');
   } catch (err) {
-    window.alert(`无法自动启动卸载程序：\n${String(err)}\n\n可到系统「设置 → 应用 → 已安装的应用」中卸载「桌面词点」。`);
+    uninstallError.value = errorMessage(err);
+    uninstallPending.value = false;
   }
 }
 
@@ -1572,13 +1585,38 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
         </div>
 
         <div class="danger-zone">
-          <button class="btn btn-danger" @click="uninstallApp">
+          <button class="btn btn-danger" @click="requestUninstall">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
             卸载桌面词点
           </button>
         </div>
       </section>
     </main>
+
+    <!-- 卸载确认：沿用应用内浮层的深色风格，危险操作与普通操作明确区分 -->
+    <div
+      v-if="showUninstallDialog"
+      class="panel-overlay uninstall-overlay"
+      @click.self="closeUninstallDialog"
+      @keydown.esc="closeUninstallDialog"
+    >
+      <section class="uninstall-dialog" role="alertdialog" aria-modal="true" aria-labelledby="uninstall-title" aria-describedby="uninstall-description">
+        <div class="uninstall-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
+        </div>
+        <h2 id="uninstall-title" class="uninstall-title">确定卸载桌面词点？</h2>
+        <p id="uninstall-description" class="uninstall-description">卸载后，应用和本地学习记录都将被移除，且无法恢复。</p>
+        <div v-if="uninstallError" class="uninstall-error" role="alert">
+          暂时无法启动卸载程序，请稍后重试，或前往系统「设置 → 应用 → 已安装的应用」中卸载。
+        </div>
+        <div class="uninstall-actions">
+          <button ref="cancelUninstallButton" class="uninstall-button uninstall-button-cancel" :disabled="uninstallPending" @click="closeUninstallDialog">取消</button>
+          <button class="uninstall-button uninstall-button-danger" :disabled="uninstallPending" @click="uninstallApp">
+            {{ uninstallPending ? '正在启动…' : '确认卸载' }}
+          </button>
+        </div>
+      </section>
+    </div>
 
     <!-- 自定义词表导入：选择来源 → 预览 → 冲突策略 → 结果 -->
     <div v-if="showWordbookImport" class="panel-overlay import-overlay" @click.self="closeWordbookImport">
@@ -2525,6 +2563,62 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
 .feedback-submit:hover { background: #E6FFB8; }
 .feedback-submit:disabled { opacity: 0.5; cursor: default; }
 .feedback-msg { margin: 9px 0 0; font-size: 11.5px; color: var(--lime); text-align: center; }
+
+/* 卸载确认弹窗 */
+.uninstall-overlay { z-index: 10001; }
+.uninstall-dialog {
+  width: min(360px, calc(100vw - 32px));
+  box-sizing: border-box;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
+  color: var(--text);
+  text-align: center;
+}
+.uninstall-icon {
+  width: 42px;
+  height: 42px;
+  margin: 0 auto 14px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: rgba(237, 167, 143, 0.12);
+  color: var(--danger);
+}
+.uninstall-icon svg { width: 21px; height: 21px; }
+.uninstall-title { margin: 0; font-size: 17px; line-height: 1.4; font-weight: 650; color: var(--text); }
+.uninstall-description { margin: 10px 0 0; font-size: 13px; line-height: 1.7; color: var(--text-2); }
+.uninstall-error {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid rgba(237, 167, 143, 0.24);
+  border-radius: 9px;
+  background: rgba(237, 167, 143, 0.08);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.65;
+  text-align: left;
+}
+.uninstall-actions { display: flex; gap: 10px; margin-top: 22px; }
+.uninstall-button {
+  flex: 1;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+}
+.uninstall-button:focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
+.uninstall-button:disabled { opacity: 0.5; cursor: default; }
+.uninstall-button-cancel { background: var(--panel-2); color: var(--text); }
+.uninstall-button-cancel:hover:not(:disabled) { border-color: var(--text-3); }
+.uninstall-button-danger { border-color: var(--danger); background: var(--danger); color: #241511; }
+.uninstall-button-danger:hover:not(:disabled) { background: #F5BBA7; border-color: #F5BBA7; }
 
 /* ===== 自定义词表导入 ===== */
 .import-entry {

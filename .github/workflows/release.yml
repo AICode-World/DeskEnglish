@@ -518,6 +518,10 @@ jobs:
           #   zip          兼容旧版可能的更新包格式
           find dist -type f \( -name "*.exe" -o -name "*.msi" -o -name "*.apk" \
             -o -name "*.zip" -o -name "*.sig" \) -exec cp {} release/ \; 2>/dev/null || true
+          # 安装包名含中文（productName=桌面词点），GitHub 会剥掉 asset name 里的
+          # 非 ASCII 字符，若按本地中文名拼下载地址就会 404。上传前统一改成 ASCII，
+          # 让「本地名 / GitHub asset name / latest.json 的 url」三者一致。
+          python3 scripts/normalize_release_assets.py release
           ls -la release
           echo "--- 关键产物检查 ---"
           echo "setup.exe 数量: $(find release -name '*-setup.exe' | wc -l)"
@@ -597,11 +601,31 @@ jobs:
 
           export PKG_NAME="$(basename "$TARGET_PKG")"
           export SIGNATURE="$(cat "$TARGET_PKG.sig")"
-          # 安装包名现在含中文（productName=桌面词点），URL 里必须转成
-          # 百分号编码，否则 latest.json 里的下载地址在部分客户端不合法。
+          # 「汇总产物」已把安装包名规范化为纯 ASCII，与 GitHub asset name 一致；
+          # 仍做一次百分号编码，兜住未来名字里可能出现的空格等字符。
           export PKG_NAME_ENC="$(node -e 'process.stdout.write(encodeURIComponent(process.env.PKG_NAME))')"
           export DL_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${PKG_NAME_ENC}"
-          export NOTES="$(node -e "process.stdout.write(JSON.stringify(require('fs').readFileSync('notes.md','utf8')))")"
+          # 应用内「检查更新」只显示一句短提示：取 notes.md 首行纯文本摘要并限长。
+          # 旧版客户端会把 notes 全量截断后糊在弹窗上，所以服务端就必须给短文本，
+          # 完整分类更新日志由 body_path 展示在 Release 页面。
+          export NOTES="$(node -e "
+            const fs = require('fs');
+            const first = fs.readFileSync('notes.md','utf8').split('\n')[0]
+              .replace(/^#+\s*/, '').replace(/[`*_]/g, '').trim();
+            const text = first || '本次更新已发布，详见 Release 页面';
+            process.stdout.write(JSON.stringify(text.slice(0, 80)));
+          ")"
+
+          # 防呆：拼地址用的名字必须真的在待上传目录里，且是纯 ASCII，
+          # 否则 GitHub 会再次归一化 asset name，下载地址又会 404。
+          if [ ! -f "release/${PKG_NAME}" ]; then
+            echo "::error title=更新包文件名不匹配::release/ 里找不到 ${PKG_NAME}"
+            exit 1
+          fi
+          if LC_ALL=C grep -q '[^ -~]' <<< "$PKG_NAME"; then
+            echo "::error title=更新包含非 ASCII 字符::${PKG_NAME}，请先规范化文件名"
+            exit 1
+          fi
 
           echo "更新包: $PKG_NAME"
           echo "下载地址: $DL_URL"
@@ -639,3 +663,24 @@ jobs:
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # 发布后兜底：确认 latest.json 里那个地址真的能下载到安装包。
+      # 以前靠「中文名百分号编码」拼 URL，GitHub 却会剥掉 asset name 里的中文，
+      # 结果 Release 建好了、用户点「更新」却 404。这里直接实测一次。
+      - name: 校验更新清单可下载
+        run: |
+          set -euo pipefail
+          URL=$(node -e 'process.stdout.write(require("./latest.json").platforms["windows-x86_64"].url)')
+          echo "校验下载地址: $URL"
+          CODE=000
+          for i in 1 2 3 4 5; do
+            CODE=$(curl -sIL --max-time 60 -o /dev/null -w '%{http_code}' "$URL" || true)
+            if [ "$CODE" = "200" ]; then
+              echo "安装包可下载（HTTP 200）"
+              exit 0
+            fi
+            echo "第 $i 次: HTTP ${CODE}，等待 CDN 就绪…"
+            sleep 5
+          done
+          echo "::error title=更新清单下载地址不可访问::HTTP ${CODE}，用户点「更新」会报 404；请检查 release/ 里的安装包名是否为纯 ASCII"
+          exit 1

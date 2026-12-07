@@ -11,6 +11,9 @@ target/
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 
+# Android Gradle 本地构建缓存（不入库，避免污染 git status）
+apps/desktop/src-tauri/android-native/.gradle/
+
 # 内置词库【入库】：resources/*.db 是产品数据，不是构建产物。
 # 入库理由：
 #   1. CI 无需下载 63MB ECDICT 原料，也不用装 py7zr 解压医学词典，减少构建失败点

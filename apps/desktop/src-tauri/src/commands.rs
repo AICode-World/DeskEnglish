@@ -40,9 +40,22 @@ pub fn uninstall_app(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         let uninstaller = find_uninstaller()?;
+        let mut command = match &uninstaller.command {
+            UninstallCommand::Executable(path, args) => {
+                let mut command = std::process::Command::new(path);
+                command.args(args);
+                command
+            }
+            UninstallCommand::Msi { product_code } => {
+                let mut command = std::process::Command::new("msiexec.exe");
+                command.args(["/X", product_code]);
+                command
+            }
+        };
 
         // 先起卸载器，确认起来后再退：直接 exit 会连带杀掉刚拉起的子进程
-        std::process::Command::new(&uninstaller)
+        command
+            .creation_flags_windows()
             .spawn()
             .map_err(|e| format!("启动卸载程序失败：{e}"))?;
 
@@ -59,39 +72,61 @@ pub fn uninstall_app(app: AppHandle) -> Result<(), String> {
     }
 }
 
-/// 定位卸载程序：优先安装目录的 uninstall.exe，其次注册表里登记且安装位置匹配的项。
 #[cfg(target_os = "windows")]
-fn find_uninstaller() -> Result<std::path::PathBuf, String> {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+enum UninstallCommand {
+    Executable(std::path::PathBuf, Vec<String>),
+    Msi { product_code: String },
+}
 
-    // 1) 安装目录：本进程 exe 同级，NSIS 卸载器就在这里
-    if let Some(dir) = &exe_dir {
-        let candidate = dir.join("uninstall.exe");
-        if candidate.exists() {
-            return Ok(candidate);
-        }
+#[cfg(target_os = "windows")]
+struct Uninstaller {
+    command: UninstallCommand,
+}
+
+/// 定位卸载程序：优先安装目录的 uninstall.exe，其次直接读取 Unicode 注册表。
+/// 不能调用 reg.exe：其中文安装路径会按控制台代码页损坏，导致目录匹配失败。
+#[cfg(target_os = "windows")]
+fn find_uninstaller() -> Result<Uninstaller, String> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+    use winreg::RegKey;
+
+    let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径：{e}"))?;
+    let exe_dir = exe.parent().ok_or("无法获取程序所在目录")?;
+
+    let candidate = exe_dir.join("uninstall.exe");
+    if candidate.exists() {
+        return Ok(Uninstaller {
+            command: UninstallCommand::Executable(candidate, Vec::new()),
+        });
     }
 
-    // 2) 注册表兜底：MSI 或自定义安装位置只能从这里拿到。
-    //    按 InstallLocation 与安装目录比对，不用 /f 搜中文显示名——
-    //    reg 的输出是 GBK，中文名经 UTF-8 解码会变成乱码，匹配必然失败。
-    const ROOTS: [&str; 3] = [
-        r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Uninstall",
-        r"HKEY_LOCAL_MACHINE\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    // MSI 通常写在 HKLM 的 64 位视图，NSIS 单用户安装写在 HKCU。
+    let roots = [
+        (HKEY_CURRENT_USER, KEY_READ | KEY_WOW64_64KEY),
+        (HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_64KEY),
+        (HKEY_LOCAL_MACHINE, KEY_READ | KEY_WOW64_32KEY),
     ];
-
-    if let Some(dir) = &exe_dir {
-        for root in ROOTS {
-            let output = std::process::Command::new("reg")
-                .args(["query", root, "/s"])
-                .creation_flags_windows()
-                .output();
-            let Ok(output) = output else { continue };
-            if let Some(found) = parse_uninstaller(&output.stdout, dir) {
-                return Ok(found);
+    let subkey = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    for (root, flags) in roots {
+        let Ok(key) = RegKey::predef(root).open_subkey_with_flags(subkey, flags) else { continue };
+        for name in key.enum_keys().flatten() {
+            let Ok(item) = key.open_subkey_with_flags(name, KEY_READ) else { continue };
+            let install_location = item.get_value::<String, _>("InstallLocation").ok();
+            let display_icon = item.get_value::<String, _>("DisplayIcon").ok();
+            let location_matches = install_location
+                .as_deref()
+                .is_some_and(|location| dir_matches(location, exe_dir));
+            let icon_matches = display_icon.as_deref().is_some_and(|icon| {
+                let path = icon.split(',').next().unwrap_or(icon).trim().trim_matches('"');
+                same_file(std::path::Path::new(path), &exe)
+            });
+            if !location_matches && !icon_matches {
+                continue;
+            }
+            if let Ok(raw) = item.get_value::<String, _>("UninstallString") {
+                if let Some(command) = parse_uninstall_command(&raw) {
+                    return Ok(Uninstaller { command });
+                }
             }
         }
     }
@@ -99,86 +134,86 @@ fn find_uninstaller() -> Result<std::path::PathBuf, String> {
     Err("未找到卸载程序，请到系统「应用和功能」里卸载「桌面词点」".into())
 }
 
-/// 从 `reg query /s` 的输出里，找出 InstallLocation 与安装目录一致的卸载命令。
-/// 只认目录匹配，避免误取同机其他软件的 UninstallString。
 #[cfg(target_os = "windows")]
-fn parse_uninstaller(stdout: &[u8], target_dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    let text = String::from_utf8_lossy(stdout);
-    let mut block_location: Option<String> = None;
-    let mut block_command: Option<String> = None;
-    let mut matched: Option<String> = None;
-
-    // 一个注册表项的输出以空行分组，键名行以 HKEY_ 开头
-    let commit = |location: &mut Option<String>, command: &mut Option<String>| -> Option<String> {
-        match (location.take(), command.take()) {
-            (Some(loc), Some(cmd)) if dir_matches(&loc, target_dir) => Some(cmd),
-            _ => None,
-        }
-    };
-
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("HKEY_") {
-            if let Some(cmd) = commit(&mut block_location, &mut block_command) {
-                matched = Some(cmd);
-                break;
-            }
-            continue;
-        }
-        if let Some(value) = reg_value(trimmed, "InstallLocation") {
-            block_location = Some(value);
-        } else if let Some(value) = reg_value(trimmed, "UninstallString") {
-            block_command = Some(value);
-        }
-    }
-
-    if matched.is_none() {
-        matched = commit(&mut block_location, &mut block_command);
-    }
-    matched.map(std::path::PathBuf::from)
-}
-
-/// 解析 `名称    REG_SZ    值` 里的值部分
-#[cfg(target_os = "windows")]
-fn reg_value(line: &str, name: &str) -> Option<String> {
-    if !line.starts_with(name) {
-        return None;
-    }
-    let raw = line.split("REG_SZ").nth(1)?;
-    let value = raw.trim().trim_matches('"').trim();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_string())
+fn same_file(left: &std::path::Path, right: &std::path::Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left.to_string_lossy().eq_ignore_ascii_case(&right.to_string_lossy()),
+        _ => false,
     }
 }
 
-/// 注册表里的安装目录与当前 exe 目录是否同一处（忽略引号、尾部分隔符与大小写）
+/// 注册表里的安装目录与当前 exe 目录是否同一处（忽略尾部分隔符、短文件名与大小写）。
 #[cfg(target_os = "windows")]
 fn dir_matches(install_location: &str, target_dir: &std::path::Path) -> bool {
-    let left = install_location
-        .trim()
-        .trim_matches('"')
-        .trim_end_matches(['\\', '/']);
-    let right = target_dir
-        .to_string_lossy()
-        .trim_end_matches(['\\', '/'])
-        .to_string();
-    left.eq_ignore_ascii_case(&right)
+    let left = std::path::Path::new(install_location.trim().trim_matches('"'));
+    match (left.canonicalize(), target_dir.canonicalize()) {
+        (Ok(left), Ok(right)) => left.to_string_lossy().eq_ignore_ascii_case(&right.to_string_lossy()),
+        _ => install_location
+            .trim()
+            .trim_matches('"')
+            .trim_end_matches(['\\', '/'])
+            .eq_ignore_ascii_case(&target_dir.to_string_lossy().trim_end_matches(['\\', '/'])),
+    }
 }
 
-/// reg 调用不该弹控制台窗口
+/// 支持 NSIS 的带参数路径与 MSI 的 MsiExec.exe /X{产品代码}。
 #[cfg(target_os = "windows")]
-trait NoWindow {
+fn parse_uninstall_command(raw: &str) -> Option<UninstallCommand> {
+    let raw = raw.trim();
+    if raw.len() >= 2 && raw.starts_with('"') {
+        let end = raw[1..].find('"')? + 1;
+        let path = std::path::PathBuf::from(&raw[1..end]);
+        let args = raw[end + 1..].split_whitespace().map(str::to_string).collect();
+        return Some(UninstallCommand::Executable(path, args));
+    }
+    let mut parts = raw.split_whitespace();
+    let program = parts.next()?;
+    let args: Vec<String> = parts.map(str::to_string).collect();
+    if program.eq_ignore_ascii_case("msiexec.exe") {
+        let index = args.iter().position(|arg| {
+            arg.get(..2).is_some_and(|prefix| prefix.eq_ignore_ascii_case("/x")) && arg.len() > 2
+        })?;
+        let code = args[index][2..].trim_matches(['"', '{', '}']).to_string();
+        if !code.is_empty() {
+            return Some(UninstallCommand::Msi { product_code: code });
+        }
+    }
+    Some(UninstallCommand::Executable(std::path::PathBuf::from(program), args))
+}
+
+#[cfg(target_os = "windows")]
+trait NoConsoleWindow {
     fn creation_flags_windows(&mut self) -> &mut Self;
 }
 
 #[cfg(target_os = "windows")]
-impl NoWindow for std::process::Command {
+impl NoConsoleWindow for std::process::Command {
     fn creation_flags_windows(&mut self) -> &mut Self {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         self.creation_flags(CREATE_NO_WINDOW)
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod uninstall_tests {
+    use super::{dir_matches, parse_uninstall_command, UninstallCommand};
+
+    #[test]
+    fn parses_msi_uninstall_command() {
+        let command = parse_uninstall_command("MsiExec.exe /X{产品代码}").unwrap();
+        assert!(matches!(command, UninstallCommand::Msi { .. }), "应识别为 MSI 卸载命令");
+        if let UninstallCommand::Msi { product_code } = command {
+            assert_eq!(product_code, "产品代码");
+        }
+    }
+
+    #[test]
+    fn matches_install_directory_with_trailing_separator() {
+        let dir = std::env::current_dir().unwrap();
+        // 使用正斜杠尾部分隔符，验证 Windows 路径规范化。("{}\\\", dir.display());
+        let with_separator = format!("{}/", dir.display());
+        assert!(dir_matches(&with_separator, &dir));
     }
 }
 
