@@ -8,9 +8,11 @@
 use crate::tts;
 #[cfg(desktop)]
 use crate::overlay::{self, HitRegion, HIT_REGIONS};
-use tauri::AppHandle;
+// Manager 提供的 path() 被 auth_file / read_auth_file / write_auth 无条件使用，
+// 这些函数在移动端也存在，所以导入不能放进 cfg(desktop)。
+use tauri::{AppHandle, Manager};
 #[cfg(desktop)]
-use tauri::{Emitter, LogicalSize, Manager, Size, WebviewWindow};
+use tauri::{Emitter, LogicalSize, Size, WebviewWindow};
 
 /// 首次启动把内置词库导入运行时库（不覆盖已有复习数据）。
 /// 由前端 initDb() 显式调用，避免 setup 阶段的异步时序问题。

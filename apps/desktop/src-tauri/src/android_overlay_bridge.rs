@@ -11,8 +11,10 @@
  *    绝不调用 sync-engine.ts 的 nextEventId()，也不读写 local_seq：
  *    local_seq 属于主 App 的 SQLite 事件序列，碰了会与前端事件撞号并丢事件。
  *
- * 桌面端：所有命令返回 BRIDGE_UNAVAILABLE，保证桌面 cargo check 不受影响。
- * 【待真机验证】app_data_dir()/overlay 在 Android 上的实际可写路径与文件权限。
+ * 桌面端：所有命令先经 ensure_android() 返回 BRIDGE_UNAVAILABLE，不会真正读写文件；
+ * 桥接代码本身全平台编译，桌面 / Android 两端都能用 cargo check 覆盖类型检查。
+ * 【待真机验证】app_data_dir()/overlay 在 Android 上的实际可写路径与文件权限；
+ *   以及 control.json 的监听链路能否覆盖「从主 Activity 点启动」这一场景。
  */
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -225,90 +227,17 @@ pub fn overlay_permission_status(app: AppHandle) -> Result<OverlayStatus, String
     read_status(&app)
 }
 
-/// 写入一条控制指令，并（仅 Android）把宿主 Activity 拉起来执行。
+/// 写入一条控制指令（全平台同一份实现，便于两端都做类型检查）。
 ///
-/// 为什么必须拉起 Activity：Android 12 起后台不能启动前台服务，
-/// 悬浮窗服务（FloatingOverlayService）只允许由处于前台的 Activity 通过
-/// startForegroundService 启动。只写 control.json 的话没有任何前台上下文，
-/// 服务永远不会被创建——这正是之前「点了启动但悬浮窗不出现」的原因。
+/// 控制面只负责写 control.json，真正的「拉起 / 停止服务」由 Kotlin 侧完成：
+/// OverlayBridge 监听文件变化并按 seq 幂等消费，OverlayHostActivity 在前台
+/// 把 start / stop / permission 落到 OverlayServiceLauncher，其余指令交给
+/// OverlayEventBus。
 ///
-/// 拉起方式：借 tauri 的 runtime handle 把调用投递到 Android 主线程，
-/// 在主线程上拿到当前 Activity 再 startActivity（后台线程启动 Activity 会被系统拒绝）。
-#[cfg(target_os = "android")]
-fn dispatch_control(app: &AppHandle, command: &str) -> Result<(), String> {
-    let dir = overlay_dir(app)?;
-    write_control(app, command, next_control_seq(&dir))?;
-
-    let action = match command {
-        "stop" => "STOP",
-        _ => "START",
-    };
-    launch_host_activity(app, action)
-}
-
-/// 在主线程上拉起宿主 Activity。
-/// 只认 START / STOP 两个动作：permission 由 Activity 自己在 onResume 里复查授权，
-/// 不需要额外拉起；refresh/pause/resume 由服务侧的 OverlayEventBus 处理。
-#[cfg(target_os = "android")]
-fn launch_host_activity(app: &AppHandle, action: &'static str) -> Result<(), String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let runtime_handle = app.runtime_handle.clone();
-    runtime_handle.run_on_android_context(move |env, activity, _webview| {
-        let result = call_kotlin_dispatch(env, activity, action);
-        let _ = tx.send(result);
-    });
-
-    match rx.recv_timeout(std::time::Duration::from_secs(3)) {
-        Ok(Ok(true)) => Ok(()),
-        Ok(Ok(false)) => Err("悬浮窗宿主拒绝了启动请求（是否已授予悬浮窗权限？）".to_string()),
-        Ok(Err(err)) => Err(err),
-        Err(_) => Err("等待悬浮窗宿主启动超时".to_string()),
-    }
-}
-
-/// 调用 com.zhuomiancidian.overlay.OverlayNative.dispatch(Context, String): boolean
-#[cfg(target_os = "android")]
-fn call_kotlin_dispatch(
-    env: &mut jni::JNIEnv<'_>,
-    activity: &jni::objects::JObject<'_>,
-    action: &str,
-) -> Result<bool, String> {
-    use jni::objects::{JValue, JString};
-
-    const CLASS: &str = "com/zhuomiancidian/overlay/OverlayNative";
-
-    let class = env
-        .find_class(CLASS)
-        .map_err(|e| format!("找不到悬浮窗宿主类（android-native 模块是否已链接？）: {e}"))?;
-    let action_str = env
-        .new_string(action)
-        .map_err(|e| format!("构造指令字符串失败: {e}"))?;
-
-    let called = env.call_static_method(
-        class,
-        "dispatch",
-        "(Landroid/content/Context;Ljava/lang/String;)Z",
-        &[
-            JValue::Object(activity),
-            JValue::Object(&JString::from(action_str)),
-        ],
-    );
-
-    match called {
-        Ok(value) => value
-            .z()
-            .map_err(|e| format!("读取宿主返回值失败: {e}")),
-        Err(err) => {
-            // JNI 异常必须清掉，否则后续所有 JNI 调用都会失败
-            let _ = env.exception_describe();
-            let _ = env.exception_clear();
-            Err(format!("调用悬浮窗宿主失败: {err}"))
-        }
-    }
-}
-
-/// 桌面端没有 Android 宿主：只保留控制文件写入（命令本身会先被 ensure_android 拒绝）
-#[cfg(not(target_os = "android"))]
+/// 刻意不接 JNI：Tauri 2.x 的 AppHandle 没有公开的 runtime_handle /
+/// run_on_android_context，且 JNI FindClass 在 attach 线程上取不到 APK 应用类；
+/// 早期的 JNI 尝试从未编译通过，保留只会让 Android target 构建失败。
+/// 桌面端命令仍由 ensure_android() 先行拒绝，不会真正写文件。
 fn dispatch_control(app: &AppHandle, command: &str) -> Result<(), String> {
     let dir = overlay_dir(app)?;
     write_control(app, command, next_control_seq(&dir))

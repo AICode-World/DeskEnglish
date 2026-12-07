@@ -15,9 +15,10 @@ mod tts;
 mod tray;
 mod wordbook_import;
 
-use tauri::Manager;
+// 只有桌面 setup 块里的 get_webview_window 需要 Manager；
+// 移动端 setup 仅 `let _ = app;`，无条件导入会产生 unused_imports 警告。
 #[cfg(desktop)]
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
