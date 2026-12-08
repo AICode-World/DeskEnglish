@@ -524,11 +524,12 @@ jobs:
           KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEY_STORE_PASSWORD }}
         run: |
           set -euo pipefail
           ANDROID_DIR="apps/desktop/src-tauri/gen/android"
-          if [ -z "$KEY_BASE64" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error title=Android 签名密钥缺失::请配置 ANDROID_KEY_BASE64 / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD 三个 Secrets"
+          if [ -z "$KEY_BASE64" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ] || [ -z "$STORE_PASSWORD" ]; then
+            echo "::error title=Android 签名密钥缺失::请配置 ANDROID_KEY_BASE64 / KEY_ALIAS / KEY_PASSWORD / KEY_STORE_PASSWORD"
             exit 1
           fi
           base64 -d <<< "$KEY_BASE64" > "$RUNNER_TEMP/upload-keystore.jks"
@@ -538,24 +539,25 @@ jobs:
           # 不验证的话要等 Rust + Gradle 全部编完（约 8 分钟），
           # 才在 packageUniversalRelease 报「keystore password was incorrect」。
           if ! keytool -list -storetype pkcs12 -keystore "$RUNNER_TEMP/upload-keystore.jks" \
-               -storepass "$KEY_PASSWORD" >/dev/null 2>&1; then
-            echo "::error title=Android 密钥库密码不匹配::keytool 无法用 ANDROID_KEY_PASSWORD 打开 keystore。"
+               -storepass "$STORE_PASSWORD" >/dev/null 2>&1; then
+            echo "::error title=Android 密钥库密码不匹配::keytool 无法用 ANDROID_KEY_STORE_PASSWORD 打开 keystore。"
             echo "请核对 Secrets：1) ANDROID_KEY_BASE64 必须由 [Convert]::ToBase64String 生成（certutil -encode 带页眉会解坏）"
-            echo "2) ANDROID_KEY_PASSWORD 与生成 jks 时的 -storepass 完全一致，且无首尾空格/换行"
+            echo "2) ANDROID_KEY_STORE_PASSWORD 与生成密钥库时的 -storepass 完全一致，且无首尾空格/换行"
             echo "3) 本地用 keytool -list -keystore upload-keystore.jks 手动输入密码验证"
             exit 1
           fi
           if ! keytool -list -storetype pkcs12 -keystore "$RUNNER_TEMP/upload-keystore.jks" \
-               -storepass "$KEY_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+               -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
             echo "::error title=Android 密钥别名不存在::ANDROID_KEY_ALIAS=$KEY_ALIAS 在该密钥库中找不到，请核对别名（区分大小写）"
             echo "该密钥库包含的别名："
-            keytool -list -storetype pkcs12 -keystore "$RUNNER_TEMP/upload-keystore.jks" -storepass "$KEY_PASSWORD" | sed -n '2,$p'
+            keytool -list -storetype pkcs12 -keystore "$RUNNER_TEMP/upload-keystore.jks" -storepass "$STORE_PASSWORD" | sed -n '2,$p'
             exit 1
           fi
           echo "密钥库验证通过（别名: $KEY_ALIAS）"
 
           echo "keyAlias=$KEY_ALIAS" > "$ANDROID_DIR/keystore.properties"
-          echo "password=$KEY_PASSWORD" >> "$ANDROID_DIR/keystore.properties"
+          echo "keyPassword=$KEY_PASSWORD" >> "$ANDROID_DIR/keystore.properties"
+          echo "storePassword=$STORE_PASSWORD" >> "$ANDROID_DIR/keystore.properties"
           echo "storeFile=$RUNNER_TEMP/upload-keystore.jks" >> "$ANDROID_DIR/keystore.properties"
           # 密钥库内容为 PKCS12（扩展名虽为 .jks），显式声明类型避免 AGP 误判
           echo "storeType=pkcs12" >> "$ANDROID_DIR/keystore.properties"
