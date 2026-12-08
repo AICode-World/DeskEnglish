@@ -129,6 +129,25 @@ jobs:
       - name: 前端类型检查
         run: pnpm --filter @desk-english/desktop typecheck
 
+      # 前置校验：Windows 代码签名证书是否齐全，避免跑完十几分钟构建才失败
+      - name: 校验 Windows 签名证书配置
+        if: env.UNSIGNED != 'true'
+        env:
+          PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          CERT_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+        run: |
+          missing=""
+          [ -z "$PFX_BASE64" ] && missing="$missing WINDOWS_CERTIFICATE_BASE64"
+          [ -z "$PFX_PASSWORD" ] && missing="$missing WINDOWS_CERTIFICATE_PASSWORD"
+          [ -z "$CERT_THUMBPRINT" ] && missing="$missing WINDOWS_CERTIFICATE_THUMBPRINT"
+          if [ -n "$missing" ]; then
+            echo "::error title=Windows 签名证书缺失::缺少:$missing"
+            echo "没有 Code Signing PFX 时，请手动触发并勾选 unsigned 参数做内部测试构建。"
+            exit 1
+          fi
+          echo "Windows 签名证书三项 Secret 均已配置"
+
       # 手动发布：全部校验通过后再改版本并打 tag，
       # 校验失败时不会在 main 上留下半成品提交。
       # 后续 build 任务按这里产出的 tag 检出源码，
