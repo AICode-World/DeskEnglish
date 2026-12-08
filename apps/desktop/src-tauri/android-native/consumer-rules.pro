@@ -1,0 +1,2 @@
+-keep class com.zhuomiancidian.overlay.MobileServicesPlugin { *; }
+-keep class com.zhuomiancidian.overlay.model.** { *; }

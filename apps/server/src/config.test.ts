@@ -7,9 +7,18 @@ describe('运行时配置', () => {
   });
 
   it('生产环境配置了密钥就使用该密钥', () => {
-    const cfg = readConfig({ NODE_ENV: 'production', JWT_SECRET: '  real-secret  ' });
+    const cfg = readConfig({
+      NODE_ENV: 'production',
+      JWT_SECRET: '  real-secret-at-least-32-characters-long  ',
+    });
     expect(cfg.isProduction).toBe(true);
-    expect(cfg.jwtSecret).toBe('real-secret');
+    expect(cfg.jwtSecret).toBe('real-secret-at-least-32-characters-long');
+  });
+
+  it('生产环境拒绝过短的 JWT_SECRET', () => {
+    expect(() =>
+      readConfig({ NODE_ENV: 'production', JWT_SECRET: 'too-short' })
+    ).toThrow(/至少需要 32/);
   });
 
   it('非生产环境缺密钥时使用开发兜底，不影响本地起服务', () => {

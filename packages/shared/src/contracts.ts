@@ -30,7 +30,7 @@ export const VERIFY_CODE_ENABLED = false;
 
 /** 登录标识基础字段（邮箱或手机号至少一个，由上层 schema refine 保证） */
 export const identityFields = {
-  email: z.string().email('邮箱格式不正确').optional(),
+  email: z.string().trim().toLowerCase().email('邮箱格式不正确').max(254).optional(),
   phone: z.string().regex(/^1[3-9]\d{9}$/, '请输入 11 位中国大陆手机号').optional(),
 };
 
@@ -55,10 +55,10 @@ export type SendCodeInput = z.infer<typeof sendCodeSchema>;
 export const registerSchema = z
   .object({
     ...identityFields,
-    password: z.string().min(8, '密码至少 8 位').optional(),
+    password: z.string().min(8, '密码至少 8 位').max(128, '密码最多 128 位').optional(),
     code: z.string().length(6, '验证码为 6 位').optional(),
     codeScene: verifySceneSchema.default('register'),
-    deviceId: z.string().min(1, '设备标识不能为空'),
+    deviceId: z.string().min(1, '设备标识不能为空').max(100),
     platform: z.enum(['windows', 'android', 'macos', 'ios']).default('windows'),
   })
   .refine(hasIdentity, { message: '邮箱和手机号至少提供一个' })
@@ -69,9 +69,9 @@ export type RegisterInput = z.infer<typeof registerSchema>;
 export const loginSchema = z
   .object({
     ...identityFields,
-    password: z.string().optional(),
+    password: z.string().max(128, '密码最多 128 位').optional(),
     code: z.string().length(6, '验证码为 6 位').optional(),
-    deviceId: z.string().min(1, '设备标识不能为空'),
+    deviceId: z.string().min(1, '设备标识不能为空').max(100),
     platform: z.enum(['windows', 'android', 'macos', 'ios']).default('windows'),
   })
   .refine(hasIdentity, { message: '邮箱和手机号至少提供一个' })
@@ -80,9 +80,9 @@ export type LoginInput = z.infer<typeof loginSchema>;
 
 /** 重置密码请求 */
 export const resetPasswordSchema = z.object({
-  target: z.string().min(1),
+  target: z.string().trim().min(1).max(254),
   code: z.string().length(6),
-  newPassword: z.string().min(8, '新密码至少 8 位'),
+  newPassword: z.string().min(8, '新密码至少 8 位').max(128, '密码最多 128 位'),
 });
 export type ResetPasswordInput = z.infer<typeof resetPasswordSchema>;
 

@@ -9,40 +9,22 @@ import { db } from '../db/index';
 import { feedbacks } from '@desk-english/shared/schema';
 import { feedbackSchema } from '@desk-english/shared/contracts';
 import type { AuthVariables } from '../middleware/auth';
+import { consumeRateLimit } from '../services/rate-limit';
 
 export const feedbackRoutes = new Hono<{ Variables: AuthVariables }>();
 
-const RATE_WINDOW_MS = 10 * 60 * 1000;
-const RATE_LIMIT = 5;
-const rateBuckets = new Map<string, number[]>();
-
-/** 简单内存限流：登录用户按 userId，匿名用户按来源 IP。多实例部署时可换成 Redis。 */
+/** 登录用户按 userId，匿名用户按反向代理提供的来源 IP。 */
 function rateLimitKey(userId: string | undefined, forwarded?: string, realIp?: string): string {
   if (userId) return `user:${userId}`;
   return `ip:${forwarded?.split(',')[0]?.trim() || realIp || 'anonymous'}`;
 }
 
-function checkRateLimit(key: string): boolean {
-  const now = Date.now();
-  const recent = (rateBuckets.get(key) ?? []).filter((ts) => now - ts < RATE_WINDOW_MS);
-  if (recent.length >= RATE_LIMIT) {
-    rateBuckets.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  rateBuckets.set(key, recent);
-  if (rateBuckets.size > 5000) {
-    for (const [k, timestamps] of rateBuckets) {
-      if (timestamps.every((ts) => now - ts >= RATE_WINDOW_MS)) rateBuckets.delete(k);
-    }
-  }
-  return true;
-}
-
 feedbackRoutes.post('/', zValidator('json', feedbackSchema), async (c) => {
   const userId = (c.get('userId') as string | undefined) ?? undefined;
   const key = rateLimitKey(userId, c.req.header('x-forwarded-for'), c.req.header('x-real-ip'));
-  if (!checkRateLimit(key)) {
+  const rate = await consumeRateLimit(`feedback:${key}`, 5, 10 * 60);
+  if (!rate.allowed) {
+    c.header('Retry-After', String(rate.retryAfterSeconds));
     return c.json({ error: 'RATE_LIMITED', message: '提交太频繁了，请稍后再试' }, 429);
   }
 

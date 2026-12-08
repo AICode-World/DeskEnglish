@@ -3,7 +3,7 @@
  * 所有需要登录的路由挂载此中间件，uid 注入到 context Variables
  */
 import { createMiddleware } from 'hono/factory';
-import { verifyAccessToken } from '../services/auth';
+import { sessionAllowsAccess, verifyAccessToken } from '../services/auth';
 
 /** 认证后的上下文变量类型 */
 export interface AuthVariables {
@@ -19,7 +19,7 @@ export const requireAuth = createMiddleware<{ Variables: AuthVariables }>(async 
   }
   const token = header.slice(7);
   const payload = verifyAccessToken(token);
-  if (!payload) {
+  if (!payload || !(await sessionAllowsAccess(payload))) {
     return c.json({ error: 'UNAUTHORIZED', message: 'token 无效或已过期' }, 401);
   }
   c.set('userId', payload.uid);
@@ -35,7 +35,7 @@ export const optionalAuth = createMiddleware<{ Variables: AuthVariables }>(async
   const header = c.req.header('Authorization');
   if (header?.startsWith('Bearer ')) {
     const payload = verifyAccessToken(header.slice(7));
-    if (payload) {
+    if (payload && (await sessionAllowsAccess(payload))) {
       c.set('userId', payload.uid);
       c.set('deviceId', payload.did);
     }

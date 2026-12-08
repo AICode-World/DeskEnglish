@@ -27,17 +27,29 @@ use tauri::{AppHandle, Manager};
 ///     - 同时清理已不在清单中的旧词库（如历史版本遗留的 CET4/IELTS 标签）。
 static SEED_DBS: &[(&str, &[u8])] = &[
     ("primary.db", include_bytes!("../resources/primary.db")),
-    ("middle_core.db", include_bytes!("../resources/middle_core.db")),
-    ("middle_full.db", include_bytes!("../resources/middle_full.db")),
+    (
+        "middle_core.db",
+        include_bytes!("../resources/middle_core.db"),
+    ),
+    (
+        "middle_full.db",
+        include_bytes!("../resources/middle_full.db"),
+    ),
     ("high.db", include_bytes!("../resources/high.db")),
     ("cet4_high.db", include_bytes!("../resources/cet4_high.db")),
     ("cet4_mid.db", include_bytes!("../resources/cet4_mid.db")),
     ("cet4_full.db", include_bytes!("../resources/cet4_full.db")),
     ("cet6.db", include_bytes!("../resources/cet6.db")),
-    ("postgraduate.db", include_bytes!("../resources/postgraduate.db")),
+    (
+        "postgraduate.db",
+        include_bytes!("../resources/postgraduate.db"),
+    ),
     ("toefl.db", include_bytes!("../resources/toefl.db")),
     ("ielts.db", include_bytes!("../resources/ielts.db")),
-    ("gre_abridged.db", include_bytes!("../resources/gre_abridged.db")),
+    (
+        "gre_abridged.db",
+        include_bytes!("../resources/gre_abridged.db"),
+    ),
     ("gre_full.db", include_bytes!("../resources/gre_full.db")),
 ];
 
@@ -50,21 +62,16 @@ const SEED_VERSION: i64 = 2;
 /// 专业词典数据（搜词功能用，键为表名）
 /// 这类文件不是「背单词词库」，而是「中文名/英文名/释义」对照表，
 /// 合并进主库的 dictionary 表供全局搜索使用，不参与复习调度。
-static SEED_DICTIONARIES: &[(&str, &[u8])] = &[
-    ("dictionary", include_bytes!("../resources/dictionary.db")),
-];
+static SEED_DICTIONARIES: &[(&str, &[u8])] =
+    &[("dictionary", include_bytes!("../resources/dictionary.db"))];
 
 /// 读取某个 ATTACH 库 english_study_words 实际存在的列，用于跨版本列差异对齐
-async fn table_columns(
-    pool: &sqlx::SqlitePool,
-    schema: &str,
-) -> Result<BTreeSet<String>, String> {
-    let rows: Vec<(i64, String, String, i64, Option<String>, i64)> = sqlx::query_as(&format!(
-        "PRAGMA {schema}.table_info(english_study_words)"
-    ))
-    .fetch_all(pool)
-    .await
-    .map_err(|e| format!("读取词库列信息失败: {e}"))?;
+async fn table_columns(pool: &sqlx::SqlitePool, schema: &str) -> Result<BTreeSet<String>, String> {
+    let rows: Vec<(i64, String, String, i64, Option<String>, i64)> =
+        sqlx::query_as(&format!("PRAGMA {schema}.table_info(english_study_words)"))
+            .fetch_all(pool)
+            .await
+            .map_err(|e| format!("读取词库列信息失败: {e}"))?;
     Ok(rows.into_iter().map(|r| r.1).collect())
 }
 
@@ -135,9 +142,7 @@ async fn merge_seed_schema(
     let id_expr = if has("id") {
         "CAST(id AS TEXT)".to_string()
     } else {
-        format!(
-            "({book_expr}) || '-' || lower(CAST(word AS TEXT))"
-        )
+        format!("({book_expr}) || '-' || lower(CAST(word AS TEXT))")
     };
 
     let word_expr = if has("word") {
@@ -166,8 +171,7 @@ pub async fn ensure_wordbook(app: &AppHandle) -> Result<(), String> {
         .path()
         .app_config_dir()
         .map_err(|e| format!("获取应用配置目录失败: {e}"))?;
-    std::fs::create_dir_all(&config_dir)
-        .map_err(|e| format!("创建应用配置目录失败: {e}"))?;
+    std::fs::create_dir_all(&config_dir).map_err(|e| format!("创建应用配置目录失败: {e}"))?;
 
     let db_path = config_dir.join("words.db");
 
@@ -231,15 +235,14 @@ pub async fn ensure_wordbook(app: &AppHandle) -> Result<(), String> {
         .execute(&pool)
         .await;
 
-    let stored_version: i64 = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM seed_meta WHERE key = 'seed_version'",
-    )
-    .fetch_optional(&pool)
-    .await
-    .ok()
-    .flatten()
-    .and_then(|v| v.parse::<i64>().ok())
-    .unwrap_or(0);
+    let stored_version: i64 =
+        sqlx::query_scalar::<_, String>("SELECT value FROM seed_meta WHERE key = 'seed_version'")
+            .fetch_optional(&pool)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
 
     let need_full_refresh = stored_version != SEED_VERSION;
 
@@ -279,11 +282,13 @@ pub async fn ensure_wordbook(app: &AppHandle) -> Result<(), String> {
             .bind(book)
             .execute(&pool)
             .await;
-            let _ = sqlx::query("DELETE FROM english_study_review_events WHERE word_id IN
-                 (SELECT id FROM english_study_words WHERE book_tag = ?)")
-                .bind(book)
-                .execute(&pool)
-                .await;
+            let _ = sqlx::query(
+                "DELETE FROM english_study_review_events WHERE word_id IN
+                 (SELECT id FROM english_study_words WHERE book_tag = ?)",
+            )
+            .bind(book)
+            .execute(&pool)
+            .await;
             let _ = sqlx::query("DELETE FROM english_study_words WHERE book_tag = ?")
                 .bind(book)
                 .execute(&pool)
@@ -359,14 +364,17 @@ pub async fn ensure_wordbook(app: &AppHandle) -> Result<(), String> {
         .execute(&pool)
         .await;
     }
-
-    // 记录本次导入的词库内容版本，下次启动据此判断是否需要刷新
     let _ = sqlx::query(
-        "INSERT OR REPLACE INTO seed_meta (key, value) VALUES ('seed_version', ?)",
+        "CREATE INDEX IF NOT EXISTS idx_study_words_lower ON english_study_words(lower(word))",
     )
-    .bind(SEED_VERSION.to_string())
     .execute(&pool)
     .await;
+
+    // 记录本次导入的词库内容版本，下次启动据此判断是否需要刷新
+    let _ = sqlx::query("INSERT OR REPLACE INTO seed_meta (key, value) VALUES ('seed_version', ?)")
+        .bind(SEED_VERSION.to_string())
+        .execute(&pool)
+        .await;
 
     // ── 专业词典：搜词功能 ─────────────────────────────
     // 与背单词词库分开：dictionary 表只用于搜索，不进复习调度。

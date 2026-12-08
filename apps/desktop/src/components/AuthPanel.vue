@@ -158,7 +158,7 @@ function onSubmit(): void {
     >
       {{ mode === 'code' ? '改用密码登录' : '改用验证码登录' }}
     </button>
-    <div class="overlay-note">未登录也能背单词；登录后可用同步与 AI 释义。</div>
+    <div class="overlay-note">未登录也能背单词和使用本机 AI 配置；登录后启用多设备同步。</div>
   </template>
 
   <div v-if="props.statusDetail" class="overlay-status" :class="props.statusTone">{{ props.statusDetail }}</div>

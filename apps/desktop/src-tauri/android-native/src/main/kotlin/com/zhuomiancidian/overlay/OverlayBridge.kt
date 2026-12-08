@@ -1,48 +1,45 @@
 package com.zhuomiancidian.overlay
 
 import android.content.Context
-import android.os.FileObserver
 import android.util.Log
 import com.zhuomiancidian.overlay.model.OverlayBatch
 import com.zhuomiancidian.overlay.model.OverlayCard
 import com.zhuomiancidian.overlay.model.OverlayReviewEvent
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 
 /**
- * 控制面桥接：不接 Tauri Plugin、不做 JNI，只监听应用私有目录下的控制文件。
+ * 数据面桥接：控制命令走 Tauri mobile plugin，卡片与评分事件走私有目录文件。
  *
  * 这样设计的原因：
- *   1. Tauri 的 Rust 侧与 Kotlin 模块没有直接的 FFI 通道，文件协议是最小公共面；
+ *   1. 文件协议让 Service 被系统回收后仍能恢复卡片和评分；
  *   2. 私有目录天然隔离，无需额外存储权限；
- *   3. Kotlin 只读 cards.json / control.json，只写 status.json / review_events.jsonl，
+ *   3. Kotlin 只读 cards.json，写 progress.json / review_events.jsonl，
  *      职责单向，避免双写冲突。
  *
- * 本类绝不生成或读取 local_seq；status 里的 seq 只是「最近一次消费到的 control.seq」回显。
+ * 本类绝不生成或读取主应用的 local_seq。
  */
 object OverlayBridge {
     private const val TAG = "OverlayBridge"
     private const val DIR_NAME = "overlay"
     private const val CARDS_FILE = "cards.json"
-    private const val CONTROL_FILE = "control.json"
-    private const val STATUS_FILE = "status.json"
     private const val EVENTS_FILE = "review_events.jsonl"
-
-    /** 最近一次消费到的 control.seq（Rust 侧为 u64，故用 Long），仅内存态。 */
-    @Volatile
-    private var lastSeq: Long = -1L
-
-    /** 本会话追加的复习事件数，用作「待同步 N 条」角标。 */
-    @Volatile
-    private var pendingSyncCount: Int = 0
+    private const val PROGRESS_FILE = "progress.json"
 
     /** 实际通信目录：由先出现控制文件的那一侧决定，两个候选目录同时监听。 */
     @Volatile
     private var activeDir: File? = null
 
-    private val observers = mutableListOf<FileObserver>()
     private var appContext: Context? = null
+
+    /** 主 Activity 或 Service 都可提前初始化，避免静态上下文为空时读不到文件。 */
+    fun initialize(context: Context) {
+        if (appContext == null) {
+            appContext = context.applicationContext
+        }
+    }
 
     /**
      * 两个候选目录都要监听，原因：
@@ -64,49 +61,49 @@ object OverlayBridge {
         activeDir?.let { return it }
         val dirs = candidateDirs(context)
         val chosen = dirs.firstOrNull { d ->
-            d.resolve(CONTROL_FILE).exists() || d.resolve(CARDS_FILE).exists()
+            d.resolve(CARDS_FILE).exists()
         } ?: dirs.first()
         chosen.mkdirs()
         activeDir = chosen
         return chosen
     }
 
-    /** 启动监听；attach 前已存在的文件会补读一次，避免错过首批词卡/启动指令。 */
-    fun attach(
-        context: Context,
-        onBatch: (OverlayBatch) -> Unit,
-        onCommand: (command: String, seq: Long) -> Unit
-    ) {
-        detach()
-        val ctx = context.applicationContext
-        appContext = ctx
+    /** 直接以磁盘文件为准，避免前端 drain 后内存计数失真。 */
+    fun pendingSyncCount(context: Context): Int =
+        runCatching {
+            val file = writableDir(context).resolve(EVENTS_FILE)
+            if (!file.exists()) 0 else file.useLines { lines -> lines.count { it.isNotBlank() } }
+        }.getOrDefault(0)
 
-        val mask = FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or FileObserver.CREATE
-        candidateDirs(ctx).forEach { dir ->
-            dir.mkdirs()
-            observers += object : FileObserver(dir.absolutePath, mask) {
-                override fun onEvent(event: Int, path: String?) {
-                    when (path) {
-                        CARDS_FILE -> readBatch(dir)?.let { onBatch(it) }
-                        CONTROL_FILE -> readControl(dir)?.let { (cmd, seq) -> onCommand(cmd, seq) }
-                    }
-                }
-            }.also { it.startWatching() }
-        }
+    fun readProgress(context: Context, batchId: String): Int =
+        runCatching {
+            val file = writableDir(context).resolve(PROGRESS_FILE)
+            if (!file.exists()) {
+                0
+            } else {
+                val obj = JSONObject(file.readText(Charsets.UTF_8))
+                if (obj.optString("batch_id") != batchId) 0 else obj.optInt("consumed", 0)
+            }
+        }.getOrDefault(0)
 
-        candidateDirs(ctx).forEach { dir ->
-            readBatch(dir)?.let { onBatch(it) }
-            readControl(dir)?.let { (cmd, seq) -> onCommand(cmd, seq) }
-        }
+    fun saveProgress(context: Context, batchId: String, consumed: Int) {
+        val dir = writableDir(context)
+        val target = dir.resolve(PROGRESS_FILE)
+        val tmp = dir.resolve("$PROGRESS_FILE.tmp")
+        runCatching {
+            tmp.writeText(
+                JSONObject()
+                    .put("batch_id", batchId)
+                    .put("consumed", consumed)
+                    .toString(),
+                Charsets.UTF_8
+            )
+            if (!tmp.renameTo(target)) {
+                target.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }.onFailure { Log.w(TAG, "保存悬浮卡进度失败", it) }
     }
-
-    fun detach() {
-        observers.forEach { it.stopWatching() }
-        observers.clear()
-        appContext = null
-    }
-
-    fun pendingSyncCount(): Int = pendingSyncCount
 
     /** 只读 cards.json；解析失败返回 null，不让坏 JSON 打断 Service 生命周期。 */
     private fun readBatch(dir: File): OverlayBatch? {
@@ -122,7 +119,7 @@ object OverlayBridge {
         return batch
     }
 
-    /** 供 control.json 的 refresh 指令主动重载批次（observer 未触发时使用）。 */
+    /** Service 冷启动时主动重载最近一批卡片。 */
     fun readBatchForRefresh(): OverlayBatch? {
         val ctx = appContext ?: return null
         activeDir?.let { readBatch(it)?.let { b -> return b } }
@@ -132,44 +129,8 @@ object OverlayBridge {
         return null
     }
 
-    /** 消费 control.json；相同 seq 重复到达时忽略，天然幂等。 */
-    private fun readControl(dir: File): Pair<String, Long>? {
-        val file = dir.resolve(CONTROL_FILE)
-        if (!file.exists()) return null
-        val text = runCatching { file.readText(Charsets.UTF_8) }
-            .onFailure { Log.w(TAG, "读取 control.json 失败", it) }
-            .getOrNull() ?: return null
-        val (command, seq) = runCatching { OverlayJson.parseControl(text) }
-            .onFailure { Log.w(TAG, "解析 control.json 失败", it) }
-            .getOrNull() ?: return null
-        if (seq == lastSeq) return null
-        lastSeq = seq
-        activeDir = dir
-        return command to seq
-    }
-
-    /**
-     * 回写 status.json；同目录临时文件 + rename，前端轮询不会读到半截 JSON。
-     *
-     * @param context 用服务自身的 Context 调用：状态可能在服务启动前（尚未 attach）
-     *   就要写一次，此时没有缓存目录可用。
-     */
-    fun setRuntimeState(context: Context, granted: Boolean, running: Boolean) {
-        val dir = writableDir(context)
-        appContext?.let { activeDir = dir }
-        runCatching {
-            val tmp = dir.resolve("$STATUS_FILE.tmp")
-            tmp.writeText(OverlayJson.statusToJson(granted, running, lastSeq), Charsets.UTF_8)
-            if (!tmp.renameTo(dir.resolve(STATUS_FILE))) {
-                // rename 失败时退化为直接写，不会留下半行。
-                dir.resolve(STATUS_FILE).writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-                tmp.delete()
-            }
-        }.onFailure { Log.w(TAG, "写 status.json 失败", it) }
-    }
-
     /** 追加一条复习事件到 review_events.jsonl，event_id 用 ov-UUID，不触碰 local_seq。 */
-    fun appendReviewEvent(wordId: String, grade: Int, deviceId: String): OverlayReviewEvent {
+    fun appendReviewEvent(wordId: String, grade: Int, deviceId: String): Boolean {
         val event = OverlayReviewEvent(
             event_id = "ov-${UUID.randomUUID()}",
             word_id = wordId,
@@ -177,25 +138,27 @@ object OverlayBridge {
             reviewed_at = System.currentTimeMillis(),
             device_id = deviceId
         )
-        appContext?.let { ctx ->
+        return appContext?.let { ctx ->
             runCatching {
-                writableDir(ctx).resolve(EVENTS_FILE)
-                    .appendText(OverlayJson.eventToJson(event) + "\n", Charsets.UTF_8)
-            }.onFailure { Log.e(TAG, "追加 review_events.jsonl 失败", it) }
-        }
-        pendingSyncCount++
-        return event
+                val file = writableDir(ctx).resolve(EVENTS_FILE)
+                FileOutputStream(file, true).use { output ->
+                    output.write((OverlayJson.eventToJson(event) + "\n").toByteArray(Charsets.UTF_8))
+                    output.flush()
+                    output.fd.sync()
+                }
+            }.onFailure { Log.e(TAG, "追加 review_events.jsonl 失败", it) }.isSuccess
+        } ?: false
     }
 
     /**
-     * 写文件用的目录（status.json / review_events.jsonl）。
+     * 写文件用的目录（progress.json / review_events.jsonl）。
      * 与读目录分开：写侧必须跟着「Rust 实际在用哪个目录」走，
-     * 优先选已有 control.json / cards.json 的候选目录，都没有才退回 filesDir。
+     * 优先选已有 cards.json 的候选目录，都没有才退回 filesDir。
      */
     private fun writableDir(context: Context): File {
         val dirs = candidateDirs(context)
         dirs.firstOrNull { d ->
-            d.resolve(CONTROL_FILE).exists() || d.resolve(CARDS_FILE).exists()
+            d.resolve(CARDS_FILE).exists()
         }?.let { fresh ->
             activeDir = fresh
             fresh.mkdirs()
@@ -226,25 +189,12 @@ object OverlayBridge {
             )
         }
 
-        /** 只取 command/seq，忽略 Rust 侧新增的 type/payload/timestamp_ms 等字段。 */
-        fun parseControl(text: String): Pair<String, Long> {
-            val obj = JSONObject(text)
-            return obj.optString("command") to obj.optLong("seq", -1L)
-        }
-
         fun eventToJson(event: OverlayReviewEvent): String = JSONObject().apply {
             put("event_id", event.event_id)
             put("word_id", event.word_id)
             put("grade", event.grade)
             put("reviewed_at", event.reviewed_at)
             put("device_id", event.device_id)
-        }.toString()
-
-        /** status.json 额外回显 seq（前端可读）；Rust 只读 granted/running，其余字段应忽略。 */
-        fun statusToJson(granted: Boolean, running: Boolean, seq: Long): String = JSONObject().apply {
-            put("granted", granted)
-            put("running", running)
-            put("seq", seq)
         }.toString()
 
         private fun JSONObject.nullableString(key: String): String? =

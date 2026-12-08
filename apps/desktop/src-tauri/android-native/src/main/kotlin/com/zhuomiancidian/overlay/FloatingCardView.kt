@@ -6,6 +6,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
@@ -159,7 +160,7 @@ class FloatingCardView(context: Context) : FrameLayout(context) {
                     isAllCaps = false
                     setTextColor(Color.parseColor("#FFFFFF"))
                     background = GradientDrawable().apply {
-                        setColor(Color.parseColor("#4266B2"))
+                        setColor(Color.parseColor("#4D7C0F"))
                         cornerRadius = dp(6).toFloat()
                     }
                     setOnClickListener { onGrade?.invoke(index + 1) }
@@ -191,14 +192,18 @@ class FloatingCardView(context: Context) : FrameLayout(context) {
     fun bind(card: OverlayCard, pendingCount: Int) {
         wordText.text = card.word
         phoneticText.text = card.phonetic.orEmpty()
-        phoneticText.visibility = if (card.phonetic.isNullOrBlank()) GONE else VISIBLE
+        phoneticText.showIf(!card.phonetic.isNullOrBlank())
         definitionText.text = card.definition
         exampleText.text = card.example.orEmpty()
-        exampleText.visibility = if (card.example.isNullOrBlank()) GONE else VISIBLE
+        exampleText.showIf(!card.example.isNullOrBlank())
         exampleExpanded = false
         exampleText.maxLines = 2
         exampleText.ellipsize = TextUtils.TruncateAt.END
         setPendingCount(pendingCount)
+    }
+
+    private fun View.showIf(visible: Boolean) {
+        visibility = if (visible) View.VISIBLE else View.GONE
     }
 
     fun setPendingCount(count: Int) {

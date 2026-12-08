@@ -184,12 +184,16 @@ fn parse_delimited(text: &str, delimiter: Option<char>) -> Vec<RawRow> {
                 if values.iter().all(|v| v.trim().is_empty()) {
                     continue;
                 }
-                let word = values.first().map(|v| v.trim().to_string()).unwrap_or_default();
+                let word = values
+                    .first()
+                    .map(|v| v.trim().to_string())
+                    .unwrap_or_default();
                 let error = validate_word(&word);
                 rows.push(RawRow {
                     line_no: index + 1,
                     word,
-                    definition: clean_cell(values.get(1).copied().unwrap_or("")).unwrap_or_default(),
+                    definition: clean_cell(values.get(1).copied().unwrap_or(""))
+                        .unwrap_or_default(),
                     phonetic: clean_cell(values.get(2).copied().unwrap_or("")),
                     example: clean_cell(values.get(3).copied().unwrap_or("")),
                     error,
@@ -235,12 +239,16 @@ fn push_excel_rows(range: &Range<Data>, out: &mut Vec<RawRow>) {
         if cells.iter().all(|s| s.trim().is_empty()) {
             continue;
         }
-        let word = cells.first().map(|s| s.trim().to_string()).unwrap_or_default();
+        let word = cells
+            .first()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         let error = validate_word(&word);
         out.push(RawRow {
             line_no,
             word,
-            definition: clean_cell(cells.get(1).map(String::as_str).unwrap_or("")).unwrap_or_default(),
+            definition: clean_cell(cells.get(1).map(String::as_str).unwrap_or(""))
+                .unwrap_or_default(),
             phonetic: clean_cell(cells.get(2).map(String::as_str).unwrap_or("")),
             example: clean_cell(cells.get(3).map(String::as_str).unwrap_or("")),
             error,
@@ -307,8 +315,7 @@ async fn open_import_db_pool(app: &AppHandle) -> Result<sqlx::SqlitePool, String
         .path()
         .app_config_dir()
         .map_err(|e| format!("获取应用配置目录失败: {e}"))?;
-    std::fs::create_dir_all(&config_dir)
-        .map_err(|e| format!("创建应用配置目录失败: {e}"))?;
+    std::fs::create_dir_all(&config_dir).map_err(|e| format!("创建应用配置目录失败: {e}"))?;
     let db_path = config_dir.join("words.db");
     let opts = SqliteConnectOptions::new()
         .filename(&db_path)
@@ -328,7 +335,11 @@ fn sanitize_book_tag(name: &str) -> String {
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
         .collect();
-    let cleaned = if cleaned.is_empty() { "imported" } else { cleaned.as_str() };
+    let cleaned = if cleaned.is_empty() {
+        "imported"
+    } else {
+        cleaned.as_str()
+    };
     format!("custom_{cleaned}")
 }
 
@@ -378,21 +389,22 @@ pub async fn preview_wordbook_import(
     content: Vec<u8>,
 ) -> Result<ImportPreview, String> {
     let lower_name = filename.to_ascii_lowercase();
-    let (raw, encoding, delimiter) = if lower_name.ends_with(".xlsx") || lower_name.ends_with(".xls") {
-        let rows = parse_excel(&content, &filename)?;
-        (rows, "Excel (binary)".to_string(), "n/a".to_string())
-    } else {
-        let (text, encoding) = decode_text(&content);
-        let delimiter = detect_delimiter(text.lines().next().unwrap_or(""));
-        let label = delimiter
-            .map(|c| match c {
-                '\t' => "TAB".to_string(),
-                _ => c.to_string(),
-            })
-            .unwrap_or_else(|| "line".to_string());
-        let rows = parse_delimited(&text, delimiter);
-        (rows, encoding, label)
-    };
+    let (raw, encoding, delimiter) =
+        if lower_name.ends_with(".xlsx") || lower_name.ends_with(".xls") {
+            let rows = parse_excel(&content, &filename)?;
+            (rows, "Excel (binary)".to_string(), "n/a".to_string())
+        } else {
+            let (text, encoding) = decode_text(&content);
+            let delimiter = detect_delimiter(text.lines().next().unwrap_or(""));
+            let label = delimiter
+                .map(|c| match c {
+                    '\t' => "TAB".to_string(),
+                    _ => c.to_string(),
+                })
+                .unwrap_or_else(|| "line".to_string());
+            let rows = parse_delimited(&text, delimiter);
+            (rows, encoding, label)
+        };
 
     let (mut rows, errors, valid) = build_rows(raw);
 
@@ -457,7 +469,9 @@ pub async fn commit_wordbook_import(
     let base_tag = sanitize_book_tag(&book_name);
     let strategy = conflict_strategy.trim().to_ascii_lowercase();
     if !matches!(strategy.as_str(), "ignore" | "update" | "new_book") {
-        return Err(format!("未知冲突策略: {conflict_strategy}（应为 ignore/update/new_book）"));
+        return Err(format!(
+            "未知冲突策略: {conflict_strategy}（应为 ignore/update/new_book）"
+        ));
     }
 
     // 不跳过错误行时，任何一条解析失败都整批拒绝。必须在开事务前返回 Err：
@@ -654,4 +668,3 @@ mod tests {
         assert_eq!(sanitize_book_tag("a\"b;c"), "custom_abc");
     }
 }
-

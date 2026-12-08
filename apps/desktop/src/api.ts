@@ -37,27 +37,8 @@ export function setApiBase(url: string): string {
   return apiBase;
 }
 
-/**
- * 探测服务端是否在线（设置页「检测服务」用）。
- * 不能只看 res.ok：如果地址填成了官网静态站，SPA 兜底常把 /health 返回 200 + HTML，
- * 那样会误报「服务端在线」。所以这里要求真的返回本服务的健康检查 JSON。
- */
-export async function pingServer(): Promise<boolean> {
-  try {
-    const res = await fetch(`${apiBase}/health`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
-    if (!res.ok) return false;
-    const data = (await res.json()) as { status?: unknown; service?: unknown };
-    return data?.status === 'ok';
-  } catch {
-    return false;
-  }
-}
-
 /** AI 释义失败的原因分类：界面据此给出对应的下一步引导 */
-export type AiErrorCode = 'unauthorized' | 'not-configured' | 'quota' | 'network' | 'unknown';
+export type AiErrorCode = 'not-configured' | 'quota' | 'network' | 'unknown';
 
 /** AI 释义的结构化错误，避免把 TypeError: Failed to fetch 直接甩给用户 */
 export class AiError extends Error {
@@ -70,36 +51,37 @@ export class AiError extends Error {
   }
 }
 
-/** 把 HTTP 响应翻译成人话 + 可执行的下一步 */
-async function toAiError(response: Response): Promise<AiError> {
-  const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
-  const serverError = body.error ?? '';
-
-  if (response.status === 401 || response.status === 403) {
-    return new AiError('unauthorized', '登录后才能使用 AI 释义');
-  }
-  if (serverError === 'AI_NOT_CONFIGURED') {
-    return new AiError('not-configured', '还没配置 AI：可登录使用服务端额度，或在设置里填自己的模型密钥');
-  }
-  if (serverError === 'QUOTA_EXCEEDED' || response.status === 429) {
-    return new AiError('quota', body.message ?? '今日 AI 释义额度已用完，明天再试');
-  }
-  return new AiError('unknown', body.message ?? `AI 请求失败（HTTP ${response.status}）`);
-}
-
 /** token 内存缓存（持久化走 Rust 配置目录，见 commands.rs） */
 let accessToken: string | null = null;
 let refreshToken: string | null = null;
 let currentUserId: string | null = null;
 
+const REQUEST_TIMEOUT_MS = 15_000;
+
+/** 统一超时，避免断网/弱网时请求永久悬挂并不断堆积。 */
+async function fetchWithTimeout(url: string, init: RequestInit = {}): Promise<Response> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
 /** 设置 token（登录成功后调用），同时持久化以恢复登录态 */
-export function setTokens(access: string, refresh: string, userId: string): void {
+export async function setTokens(access: string, refresh: string, userId: string): Promise<void> {
   accessToken = access;
   refreshToken = refresh;
   currentUserId = userId;
-  invoke('save_tokens', { accessToken: access, refreshToken: refresh, userId }).catch((err) => {
-    console.warn('[桌面词点] 凭据持久化失败:', err);
-  });
+  try {
+    await invoke('save_tokens', { accessToken: access, refreshToken: refresh, userId });
+  } catch (err) {
+    accessToken = null;
+    refreshToken = null;
+    currentUserId = null;
+    throw err;
+  }
 }
 
 /** 恢复上次登录态（应用启动时调用），返回用户标识 */
@@ -123,11 +105,11 @@ export async function restoreTokens(): Promise<string | null> {
 }
 
 /** 清除 token 与用户标识，避免退出后仍带着旧身份刷新或持久化 */
-export function clearTokens(): void {
+export async function clearTokens(): Promise<void> {
   accessToken = null;
   refreshToken = null;
   currentUserId = null;
-  invoke('clear_tokens').catch(() => {});
+  await invoke('clear_tokens');
 }
 
 /** 通用请求封装：自动附 Bearer token，401 时尝试刷新 */
@@ -136,11 +118,12 @@ async function request<T>(path: string, options: RequestInit = {}, retry = true)
     'Content-Type': 'application/json',
     ...(options.headers as Record<string, string> | undefined),
   };
-  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  const usedAccessToken = accessToken;
+  if (usedAccessToken) headers.Authorization = `Bearer ${usedAccessToken}`;
 
   let response: Response;
   try {
-    response = await fetch(`${apiBase}${path}`, { ...options, headers });
+    response = await fetchWithTimeout(`${apiBase}${path}`, { ...options, headers });
   } catch {
     // fetch 抛的是 TypeError: Failed to fetch，用户看不懂也没法行动。
     // 这里统一翻译成"连不上服务器"——所有走 request 的接口都受益。
@@ -148,7 +131,7 @@ async function request<T>(path: string, options: RequestInit = {}, retry = true)
   }
 
   if (response.status === 401 && retry && refreshToken) {
-    const refreshed = await doRefresh();
+    const refreshed = await doRefresh(usedAccessToken);
     if (refreshed) return request<T>(path, options, false);
   }
 
@@ -159,24 +142,89 @@ async function request<T>(path: string, options: RequestInit = {}, retry = true)
   return response.json() as Promise<T>;
 }
 
-/** 刷新 access token */
-async function doRefresh(): Promise<boolean> {
+let refreshInFlight: Promise<boolean> | null = null;
+const REFRESH_LOCK_KEY = 'deskenglish.refresh-lock';
+
+function readRefreshLock(): { owner: string; expiresAt: number } | null {
+  try {
+    const raw = localStorage.getItem(REFRESH_LOCK_KEY);
+    return raw ? (JSON.parse(raw) as { owner: string; expiresAt: number }) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function acquireRefreshLock(owner: string): Promise<boolean> {
+  if (typeof localStorage === 'undefined') return true;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const current = readRefreshLock();
+    if (!current || current.expiresAt < Date.now()) {
+      localStorage.setItem(REFRESH_LOCK_KEY, JSON.stringify({
+        owner,
+        expiresAt: Date.now() + 15_000,
+      }));
+      return readRefreshLock()?.owner === owner;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return false;
+}
+
+function releaseRefreshLock(owner: string): void {
+  try {
+    if (readRefreshLock()?.owner === owner) localStorage.removeItem(REFRESH_LOCK_KEY);
+  } catch {
+    // localStorage 不可用时本窗口本来就没有跨窗口锁
+  }
+}
+
+/** 刷新 access token；并发的 401 共用一次轮换，避免旧 refresh token 被重复使用。 */
+function doRefresh(usedAccessToken: string | null): Promise<boolean> {
+  if (refreshInFlight) return refreshInFlight;
+  const task = doRefreshOnce(usedAccessToken);
+  refreshInFlight = task;
+  void task.finally(() => {
+    if (refreshInFlight === task) refreshInFlight = null;
+  }).catch(() => {});
+  return task;
+}
+
+async function doRefreshOnce(usedAccessToken: string | null): Promise<boolean> {
   if (!refreshToken || !currentUserId) return false;
   const userId = currentUserId;
+  const owner = crypto.randomUUID();
+  if (!(await acquireRefreshLock(owner))) return false;
   try {
-    const res = await fetch(`${apiBase}/api/auth/refresh`, {
+    // 另一个窗口可能已经完成刷新；此时当前内存里的 token 已更新。
+    if (accessToken && accessToken !== usedAccessToken) return true;
+    const stored = await invoke<{
+      access: string;
+      refresh: string;
+      userId: string | null;
+    } | null>('load_tokens').catch(() => null);
+    if (stored && stored.refresh !== refreshToken && stored.userId === userId) {
+      accessToken = stored.access;
+      refreshToken = stored.refresh;
+      return true;
+    }
+    const res = await fetchWithTimeout(`${apiBase}/api/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refreshToken }),
     });
-    if (!res.ok) return false;
+    if (!res.ok) {
+      if (res.status === 401) await clearTokens().catch(() => {});
+      return false;
+    }
     const data = (await res.json()) as Pick<AuthResponse, 'accessToken' | 'refreshToken'>;
     // 请求期间用户可能已退出或切换账号，此时不能再把旧身份写回存储
     if (currentUserId !== userId) return false;
-    setTokens(data.accessToken, data.refreshToken, userId);
+    await setTokens(data.accessToken, data.refreshToken, userId);
     return true;
   } catch {
     return false;
+  } finally {
+    releaseRefreshLock(owner);
   }
 }
 
@@ -191,7 +239,7 @@ export async function register(input: RegisterInput): Promise<AuthResponse> {
     method: 'POST',
     body: JSON.stringify(input),
   });
-  setTokens(data.accessToken, data.refreshToken, data.user.id);
+  await setTokens(data.accessToken, data.refreshToken, data.user.id);
   return data;
 }
 
@@ -200,8 +248,19 @@ export async function login(input: LoginInput): Promise<AuthResponse> {
     method: 'POST',
     body: JSON.stringify(input),
   });
-  setTokens(data.accessToken, data.refreshToken, data.user.id);
+  await setTokens(data.accessToken, data.refreshToken, data.user.id);
   return data;
+}
+
+/** 注销服务端当前设备会话；网络失败不阻止本机退出。 */
+export async function logout(): Promise<void> {
+  if (refreshToken) {
+    await fetchWithTimeout(`${apiBase}/api/auth/logout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+    }).catch(() => undefined);
+  }
 }
 
 /** ============ 同步接口 ============ */
@@ -219,80 +278,3 @@ export async function submitFeedback(input: FeedbackInput): Promise<{ ok: true }
     body: JSON.stringify(input),
   });
 }
-
-/** ============ AI 流式接口 ============ */
-
-/** SSE 流式 AI 释义，通过 onDelta 逐块回调；失败时抛出结构化的 AiError */
-export async function aiExplainStream(
-  word: string,
-  onDelta: (text: string) => void,
-  onDone: () => void
-): Promise<void> {
-  let response: Response;
-  try {
-    response = await fetch(`${apiBase}/api/ai/explain`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken ?? ''}`,
-      },
-      body: JSON.stringify({ word }),
-    });
-  } catch {
-    // fetch 直接抛错 = 根本没连上服务端（服务没启动、地址写错、断网）
-    throw new AiError('network', '网络不太通畅，请稍后再试');
-  }
-
-  if (!response.ok) throw await toAiError(response);
-  if (!response.body) throw new AiError('unknown', 'AI 服务没有返回内容');
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let currentEvent = 'message';
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed.startsWith('event:')) {
-          currentEvent = trimmed.slice(6).trim();
-          continue;
-        }
-        if (!trimmed.startsWith('data:')) continue;
-        const data = trimmed.slice(5).trim();
-        if (currentEvent === 'done' || data === '[DONE]' || data === '{}') {
-          currentEvent = 'message';
-          continue;
-        }
-        if (currentEvent === 'error') {
-          // 上游（模型）出错时服务端用 SSE error 事件返回，别静默吞掉
-          let message = 'AI 服务暂时不可用';
-          try {
-            const parsed = JSON.parse(data) as { message?: string };
-            if (parsed.message) message = parsed.message;
-          } catch {
-            // 非 JSON 就用默认文案
-          }
-          await reader.cancel().catch(() => {});
-          throw new AiError('unknown', message);
-        }
-        try {
-          const parsed = JSON.parse(data) as { text?: string };
-          if (parsed.text) onDelta(parsed.text);
-        } catch {
-          // 忽略非 JSON 心跳
-        }
-        currentEvent = 'message';
-      }
-    }
-  } finally {
-    reader.releaseLock?.();
-  }
-  onDone();
-}
-

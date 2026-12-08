@@ -31,7 +31,7 @@ beforeEach(async () => {
 describe('复习事件', () => {
   it('写入后进入待同步队列', async () => {
     await reviews.addReviewEvent(event('e1', '1', 1000), 'u1');
-    const pending = await reviews.listUnsyncedEvents();
+    const pending = await reviews.listUnsyncedEvents('u1');
     expect(pending.map((e) => e.eventId)).toEqual(['e1']);
     expect(pending[0].wordId).toBe('1');
   });
@@ -39,7 +39,7 @@ describe('复习事件', () => {
   it('同一事件重复写入只保留一条', async () => {
     await reviews.addReviewEvent(event('e1', '1', 1000), 'u1');
     await reviews.addReviewEvent(event('e1', '1', 1000), 'u1');
-    expect(await reviews.listUnsyncedEvents()).toHaveLength(1);
+    expect(await reviews.listUnsyncedEvents('u1')).toHaveLength(1);
   });
 
   it('标记同步后不再出现在待同步队列', async () => {
@@ -47,14 +47,17 @@ describe('复习事件', () => {
     await reviews.addReviewEvent(event('e2', '2', 2000), 'u1');
     await reviews.markEventsSynced(['e1']);
 
-    const pending = await reviews.listUnsyncedEvents();
+    const pending = await reviews.listUnsyncedEvents('u1');
     expect(pending.map((e) => e.eventId)).toEqual(['e2']);
   });
 
   it('待同步队列按复习时间升序，上报顺序稳定', async () => {
     await reviews.addReviewEvent(event('e2', '2', 2000), 'u1');
     await reviews.addReviewEvent(event('e1', '1', 1000), 'u1');
-    expect((await reviews.listUnsyncedEvents()).map((e) => e.eventId)).toEqual(['e1', 'e2']);
+    expect((await reviews.listUnsyncedEvents('u1')).map((e) => e.eventId)).toEqual([
+      'e1',
+      'e2',
+    ]);
   });
 
   it('每次写入递增本地序号', async () => {
@@ -62,6 +65,18 @@ describe('复习事件', () => {
     await reviews.addReviewEvent(event('e1', '1', 1000), 'u1');
     await reviews.addReviewEvent(event('e2', '2', 2000), 'u1');
     expect((await meta.getSyncMeta()).local_seq).toBe(2);
+  });
+
+  it('待同步队列严格按账号隔离', async () => {
+    await reviews.addReviewEvent(event('u1-event', '1', 1000), 'u1');
+    await reviews.addReviewEvent(event('u2-event', '2', 2000), 'u2');
+
+    expect((await reviews.listUnsyncedEvents('u1')).map((e) => e.eventId)).toEqual([
+      'u1-event',
+    ]);
+    expect((await reviews.listUnsyncedEvents('u2')).map((e) => e.eventId)).toEqual([
+      'u2-event',
+    ]);
   });
 });
 
@@ -71,6 +86,11 @@ describe('同步元数据', () => {
     const second = await meta.getSyncMeta();
     expect(first.device_id).toHaveLength(36);
     expect(second.device_id).toBe(first.device_id);
+  });
+
+  it('并发首次读取不会生成多个设备标识', async () => {
+    const rows = await Promise.all(Array.from({ length: 8 }, () => meta.getSyncMeta()));
+    expect(new Set(rows.map((row) => row.device_id)).size).toBe(1);
   });
 
   it('游标只在显式推进时变化', async () => {

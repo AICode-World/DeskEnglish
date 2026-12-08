@@ -2,17 +2,8 @@
  * 同步编排：把本地事件上行、服务端状态下行串成一次完整同步
  * 由 UI 定时调用或手动触发；未登录时跳过（本地仍可用）
  */
-import {
-  getSetting,
-  setSetting,
-  getSyncMeta,
-  listUnsyncedEvents,
-  markEventsSynced,
-  updateSyncCursor,
-  upsertWordStates,
-} from './db';
+import { getSyncMeta, listUnsyncedEvents } from './db';
 import { sync as syncApi } from './api';
-import { makeEventId } from '@desk-english/shared/sync';
 import { invoke } from '@tauri-apps/api/core';
 
 /** 当前登录用户标识（由 login 后注入，未登录为 null） */
@@ -22,8 +13,20 @@ export function setCurrentUser(userId: string | null): void {
   currentUserId = userId;
 }
 
-/** 执行一次同步，返回本次同步的事件数与状态变更数 */
-export async function runSync(): Promise<{ accepted: number; changed: number }> {
+let syncInFlight: Promise<{ accepted: number; changed: number }> | null = null;
+
+/** 单飞同步：手动同步与定时同步共用，避免弱网时请求堆叠。 */
+export function runSync(): Promise<{ accepted: number; changed: number }> {
+  if (syncInFlight) return syncInFlight;
+  const task = runSyncOnce();
+  syncInFlight = task;
+  void task.finally(() => {
+    if (syncInFlight === task) syncInFlight = null;
+  }).catch(() => {});
+  return task;
+}
+
+async function runSyncOnce(): Promise<{ accepted: number; changed: number }> {
   // 同步过程多次 await，期间用户可能退出登录，这里固定本次使用的身份
   const userId = currentUserId;
   if (!userId) return { accepted: 0, changed: 0 };
@@ -35,7 +38,9 @@ export async function runSync(): Promise<{ accepted: number; changed: number }> 
   // 失败只告警，不阻断主同步流程。
   if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)) {
     try {
-      const drained = await invoke<{ drained: number; failed: number }>('drain_overlay_events');
+      const drained = await invoke<{ drained: number; failed: number }>('drain_overlay_events', {
+        userId,
+      });
       if (drained.failed > 0) {
         console.warn('[sync] 悬浮窗事件有失败行，保留待重试:', drained.failed);
       }
@@ -44,12 +49,13 @@ export async function runSync(): Promise<{ accepted: number; changed: number }> 
     }
   }
 
-  const events = await listUnsyncedEvents();
+  const events = await listUnsyncedEvents(userId);
+  const uploadEvents = events.slice(0, 500);
 
   const response = await syncApi({
     deviceId: meta.device_id,
     lastSyncAt: meta.last_sync_at,
-    events: events.map((e) => ({
+    events: uploadEvents.map((e) => ({
       eventId: e.eventId,
       wordId: e.wordId,
       grade: e.grade as 1 | 2 | 3 | 4,
@@ -59,46 +65,56 @@ export async function runSync(): Promise<{ accepted: number; changed: number }> 
     settingChanges: [],
   });
 
-  // 成功后标记事件已同步 + 更新游标
-  await markEventsSynced(events.map((e) => e.eventId));
-  await updateSyncCursor(response.serverTime);
-
-  // 服务端下发的设置按 LWW 合并：只有比本地更新的才落库，否则会拿旧值盖掉刚改的配置
-  for (const change of response.settings ?? []) {
-    const localUpdatedAt = Number((await getSetting(`${change.key}.updated_at`)) ?? 0);
-    if (localUpdatedAt < change.updatedAt) {
-      await setSetting(change.key, change.value);
-      await setSetting(`${change.key}.updated_at`, String(change.updatedAt));
-    }
-  }
-
-  // 下发的词状态全量覆盖本地对应记录
-  await upsertWordStates(
+  await invoke('apply_sync_result', {
     userId,
-    response.stateChanges.map((s) => ({
-      wordId: s.wordId,
-      stability: s.stability,
-      difficulty: s.difficulty,
-      reps: s.reps,
-      lapses: s.lapses,
-      nextReview: s.nextReview,
-      updatedAt: s.updatedAt,
-    }))
-  );
+    eventIds: uploadEvents.map((event) => event.eventId),
+    serverTime: response.serverTime,
+    settings: response.settings ?? [],
+    states: response.stateChanges.map((state) => ({
+      wordId: state.wordId,
+      stability: state.stability,
+      difficulty: state.difficulty,
+      reps: state.reps,
+      lapses: state.lapses,
+      nextReview: state.nextReview,
+      updatedAt: state.updatedAt,
+    })),
+  });
 
   return { accepted: response.acceptedEvents, changed: response.stateChanges.length };
 }
 
-/** 生成一个新事件的 event_id（供 UI 写复习记录时用） */
-export async function nextEventId(): Promise<string> {
-  const meta = await getSyncMeta();
-  return makeEventId(meta.device_id, meta.local_seq + 1);
-}
-
-/** 后台定时同步（每 60 秒），返回停止函数 */
+/** 后台定时同步：串行、失败退避，离线时降低唤醒频率。 */
 export function startAutoSync(intervalMs = 60_000): () => void {
-  const timer = setInterval(() => {
-    runSync().catch((err) => console.error('[sync] 自动同步失败:', err));
-  }, intervalMs);
-  return () => clearInterval(timer);
+  let stopped = false;
+  let failures = 0;
+  let timer: number | undefined;
+
+  const schedule = (delay: number): void => {
+    if (stopped) return;
+    timer = window.setTimeout(() => void tick(), delay);
+  };
+
+  const tick = async (): Promise<void> => {
+    if (stopped) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      schedule(Math.max(intervalMs, failures > 0 ? 5 * 60_000 : intervalMs));
+      return;
+    }
+    try {
+      await runSync();
+      failures = 0;
+      schedule(intervalMs);
+    } catch (err) {
+      failures = Math.min(failures + 1, 6);
+      console.error('[sync] 自动同步失败:', err);
+      schedule(Math.min(intervalMs * 2 ** failures, 30 * 60_000));
+    }
+  };
+
+  schedule(intervalMs);
+  return () => {
+    stopped = true;
+    if (timer) window.clearTimeout(timer);
+  };
 }

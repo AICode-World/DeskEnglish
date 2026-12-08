@@ -1,10 +1,11 @@
 /**
  * AI 配置：用户自带的模型密钥。
  *
- * 只存本机 settings 表，不上传服务端、不参与同步。
- * 这样即便用户不连我们的服务端，也能自己配置钥匙用 AI 释义。
+ * 非敏感元数据存本机 settings 表；API Key 单独进入系统安全存储，
+ * 不上传服务端、不参与同步。
  */
 import { getSetting, setSetting } from './db';
+import { invoke } from '@tauri-apps/api/core';
 
 /** 服务商：server 表示「用服务端统一提供的额度」，其余为用户自带密钥 */
 export type AiProviderId =
@@ -133,10 +134,30 @@ export async function loadAiConfig(): Promise<AiLocalConfig | null> {
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<AiLocalConfig>;
-    if (!parsed.apiKey?.trim() || !parsed.baseUrl?.trim() || !parsed.model?.trim()) return null;
+    let storedKey: string | null;
+    try {
+      storedKey = await invoke<string | null>('load_ai_secret');
+    } catch (err) {
+      // 安全存储不可用时不能继续把旧版明文 Key 留在 SQLite。
+      if (parsed.apiKey) {
+        await setSetting(STORAGE_KEY, JSON.stringify({ ...parsed, apiKey: undefined }));
+      }
+      throw err;
+    }
+    const apiKey = (storedKey || parsed.apiKey || '').trim();
+    if (!apiKey || !parsed.baseUrl?.trim() || !parsed.model?.trim()) return null;
+
+    // 旧版本把 apiKey 和普通设置写在同一个 JSON 中；读取时迁移并从 SQLite 删除明文。
+    if (parsed.apiKey) {
+      await invoke('save_ai_secret', { apiKey });
+      await setSetting(
+        STORAGE_KEY,
+        JSON.stringify({ ...parsed, apiKey: undefined })
+      );
+    }
     return {
       provider: parsed.provider ?? 'custom-openai',
-      apiKey: parsed.apiKey.trim(),
+      apiKey,
       baseUrl: parsed.baseUrl.trim(),
       model: parsed.model.trim(),
       protocol: parsed.protocol ?? 'openai',
@@ -147,10 +168,23 @@ export async function loadAiConfig(): Promise<AiLocalConfig | null> {
 }
 
 export async function saveAiConfig(config: AiLocalConfig): Promise<void> {
-  await setSetting(STORAGE_KEY, JSON.stringify(config));
+  const previous = await invoke<string | null>('load_ai_secret').catch(() => null);
+  await invoke('save_ai_secret', { apiKey: config.apiKey });
+  try {
+    const { apiKey: _secret, ...metadata } = config;
+    await setSetting(STORAGE_KEY, JSON.stringify(metadata));
+  } catch (err) {
+    if (previous) {
+      await invoke('save_ai_secret', { apiKey: previous }).catch(() => {});
+    } else {
+      await invoke('clear_ai_secret').catch(() => {});
+    }
+    throw err;
+  }
 }
 
 export async function clearAiConfig(): Promise<void> {
+  await invoke('clear_ai_secret');
   await setSetting(STORAGE_KEY, '');
 }
 

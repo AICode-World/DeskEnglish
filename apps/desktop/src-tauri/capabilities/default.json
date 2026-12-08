@@ -3,6 +3,7 @@
   "identifier": "default",
   "description": "桌面词点 桌面浮窗、本地数据库与自动更新所需权限",
   "windows": ["pet", "main"],
+  "platforms": ["windows", "macOS", "linux"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

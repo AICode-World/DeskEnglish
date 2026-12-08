@@ -36,12 +36,18 @@ export interface SearchResult {
 interface MatchPatterns {
   lower: string;
   lowerLike: string;
+  prefixEnd: string;
   like: string;
 }
 
 function toPatterns(query: string): MatchPatterns {
   const lower = query.toLowerCase();
-  return { lower, lowerLike: `${lower}%`, like: `%${query}%` };
+  return {
+    lower,
+    lowerLike: `${lower}%`,
+    prefixEnd: `${lower}\uffff`,
+    like: `%${query}%`,
+  };
 }
 
 export function createWordRepository(db: SqlExecutor) {
@@ -117,7 +123,7 @@ export function createWordRepository(db: SqlExecutor) {
        JOIN (
          SELECT MIN(id) AS picked_id
          FROM english_study_words
-         WHERE lower(word) LIKE $1 OR definition LIKE $2
+         WHERE (lower(word) >= $5 AND lower(word) < $6) OR definition LIKE $2
          GROUP BY lower(word)
        ) pick ON pick.picked_id = w.id
        ORDER BY CASE WHEN lower(w.word) = $3 THEN 0
@@ -125,7 +131,14 @@ export function createWordRepository(db: SqlExecutor) {
                      ELSE 2 END,
                 length(w.word)
        LIMIT $4`,
-      [patterns.lowerLike, patterns.like, patterns.lower, limit]
+      [
+        patterns.lowerLike,
+        patterns.like,
+        patterns.lower,
+        limit,
+        patterns.lower,
+        patterns.prefixEnd,
+      ]
     );
 
     return rows.map((r) => ({
@@ -158,13 +171,13 @@ export function createWordRepository(db: SqlExecutor) {
       >(
         `SELECT term, zh, field, source, definition
          FROM dictionary
-         WHERE term_lower LIKE $1 OR zh LIKE $2
+         WHERE (term_lower >= $3 AND term_lower < $5) OR zh LIKE $2
          ORDER BY CASE WHEN term_lower = $3 THEN 0
                        WHEN term_lower LIKE $1 THEN 1
                        ELSE 2 END,
                   length(term)
          LIMIT $4`,
-        [patterns.lowerLike, patterns.like, patterns.lower, limit]
+        [patterns.lowerLike, patterns.like, patterns.lower, limit, patterns.prefixEnd]
       );
       return rows.map((r) => ({
         kind: 'dict' as const,

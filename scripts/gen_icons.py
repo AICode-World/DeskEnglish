@@ -1,18 +1,21 @@
 """
 生成应用图标。
 
-图形与界面内 .settings-logo 一致：品牌色圆角方块 + 白色「词」字。
+图形与界面内 .settings-logo 一致：青柠色圆角方块 + 深色「词」字。
 安装包、exe、托盘、任务栏都读取同一套产物，保证外观统一。
 
 用法：python scripts/gen_icons.py
 输出：apps/desktop/src-tauri/icons/ 下的 png / ico / icns
 """
 from pathlib import Path
+import subprocess
 
 from PIL import Image, ImageDraw, ImageFont
 
-ICON_DIR = Path(__file__).resolve().parent.parent / "apps" / "desktop" / "src-tauri" / "icons"
-BRAND = (79, 70, 229, 255)  # --brand: #4f46e5
+ROOT = Path(__file__).resolve().parent.parent
+ICON_DIR = ROOT / "apps" / "desktop" / "src-tauri" / "icons"
+BRAND = (218, 250, 156, 255)  # --lime: #DAFA9C
+GLYPH_COLOR = (15, 15, 15, 255)  # --text: #0F0F0F
 GLYPH = "词"
 
 # 优先用粗体，字形小的时候更清晰
@@ -52,9 +55,35 @@ def render(size: int, radius_ratio: float = 0.22, glyph_ratio: float = 0.58) -> 
 
     font = _font(int(s * glyph_ratio))
     # 用 anchor="mm" 让字形按视觉中心对齐，比按包围盒居中更稳
-    draw.text((s / 2, s / 2), GLYPH, font=font, fill=(255, 255, 255, 255), anchor="mm")
+    draw.text((s / 2, s / 2), GLYPH, font=font, fill=GLYPH_COLOR, anchor="mm")
 
     return img.resize((size, size), Image.LANCZOS)
+
+
+def refresh_platform_icons() -> None:
+    """以 icon.png 为唯一母版，刷新 Windows/macOS/iOS/Android 各平台图标。"""
+    subprocess.run(
+        [
+            "pnpm",
+            "--filter",
+            "@desk-english/desktop",
+            "tauri",
+            "icon",
+            "src-tauri/icons/icon.png",
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+    # Android 自适应图标需要独立的背景层。Tauri 默认给白色，
+    # 这里改回品牌青柠色，避免桌面圆角图标外再套一圈白边。
+    background = ICON_DIR / "android" / "values" / "ic_launcher_background.xml"
+    background.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<resources>\n"
+        '  <color name="ic_launcher_background">#DAFA9C</color>\n'
+        "</resources>\n",
+        encoding="utf-8",
+    )
 
 
 def main() -> None:
@@ -105,6 +134,7 @@ def main() -> None:
     }.items():
         render_preset(px).save(ICON_DIR / name, "PNG")
     print("  Microsoft Store 磁贴图已更新")
+    refresh_platform_icons()
 
 
 if __name__ == "__main__":

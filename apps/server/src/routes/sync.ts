@@ -23,165 +23,164 @@ syncRoutes.post('/', zValidator('json', syncRequestSchema), async (c) => {
   const userId = c.get('userId');
   const body = c.req.valid('json');
 
-  // 1) 幂等插入事件（event_id 主键冲突直接忽略）
-  let acceptedEvents = 0;
-  if (body.events.length > 0) {
-    const inserted = await db
-      .insert(reviewEvents)
-      .values(
-        body.events.map((e) => ({
-          eventId: e.eventId,
-          userId, // 强制从 token 注入，不接受客户端传
-          wordId: e.wordId,
-          grade: e.grade,
-          reviewedAt: e.reviewedAt,
-          deviceId: e.deviceId,
-        }))
-      )
-      .onConflictDoNothing({ target: reviewEvents.eventId })
-      .returning({ eventId: reviewEvents.eventId });
-    acceptedEvents = inserted.length;
-  }
+  const response: SyncResponse = await db.transaction(async (tx) => {
+    // 同一用户的同步必须串行，避免多设备并发读取旧历史后互相覆盖 FSRS 状态。
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${userId}))`);
 
-  // 2) 处理设置变更（LWW：仅当客户端时间更新才写）
-  //    同一批里同一 key 以最后一条为准，避免一次 UPSERT 命中同一行两次
-  const incomingSettings = new Map<string, { key: string; value: string; updatedAt: number }>();
-  for (const change of body.settingChanges ?? []) {
-    incomingSettings.set(change.key, change);
-  }
-
-  if (incomingSettings.size > 0) {
-    const keys = [...incomingSettings.keys()];
-    const existing = await db
-      .select({ key: settings.key, updatedAt: settings.updatedAt })
-      .from(settings)
-      .where(and(eq(settings.userId, userId), inArray(settings.key, keys)));
-
-    const existingAt = new Map(existing.map((row) => [row.key, row.updatedAt]));
-    const rows = [...incomingSettings.values()]
-      .filter((change) => {
-        const stored = existingAt.get(change.key);
-        return stored === undefined || stored < change.updatedAt;
-      })
-      .map((change) => ({
-        userId,
-        key: change.key,
-        value: change.value,
-        updatedAt: change.updatedAt,
-      }));
-
-    if (rows.length > 0) {
-      await db
-        .insert(settings)
-        .values(rows)
-        .onConflictDoUpdate({
-          target: [settings.userId, settings.key],
-          set: {
-            value: sql`excluded.value`,
-            updatedAt: sql`excluded.updated_at`,
-          },
-        });
-    }
-  }
-
-  // 3) 重算受影响的词状态（只重算本次有新事件的词）
-  //    历史事件与现有状态各取一次，按词分组后本地重放，避免逐词往返数据库
-  if (acceptedEvents > 0) {
-    const affectedWordIds = [...new Set(body.events.map((e) => e.wordId))];
-
-    const [history, currentStates] = await Promise.all([
-      db
-        .select({
-          wordId: reviewEvents.wordId,
-          grade: reviewEvents.grade,
-          reviewedAt: reviewEvents.reviewedAt,
-        })
-        .from(reviewEvents)
-        .where(
-          and(eq(reviewEvents.userId, userId), inArray(reviewEvents.wordId, affectedWordIds))
-        )
-        .orderBy(asc(reviewEvents.reviewedAt)),
-      db
-        .select({
-          wordId: userWordState.wordId,
-          stability: userWordState.stability,
-          difficulty: userWordState.difficulty,
-          reps: userWordState.reps,
-          lapses: userWordState.lapses,
-        })
-        .from(userWordState)
-        .where(
-          and(eq(userWordState.userId, userId), inArray(userWordState.wordId, affectedWordIds))
-        ),
-    ]);
-
-    const updates = planStateUpdates(affectedWordIds, history, currentStates);
-
-    if (updates.length > 0) {
-      await db
-        .insert(userWordState)
+    // 1) 幂等插入事件（event_id 主键冲突直接忽略）
+    let acceptedEvents = 0;
+    if (body.events.length > 0) {
+      const inserted = await tx
+        .insert(reviewEvents)
         .values(
-          updates.map((u) => ({
+          body.events.map((e) => ({
+            eventId: e.eventId,
             userId,
-            wordId: u.wordId,
-            stability: u.stability,
-            difficulty: u.difficulty,
-            reps: u.reps,
-            lapses: u.lapses,
-            nextReview: u.nextReview,
-            updatedAt: u.updatedAt,
+            wordId: e.wordId,
+            grade: e.grade,
+            reviewedAt: e.reviewedAt,
+            deviceId: e.deviceId,
           }))
         )
-        .onConflictDoUpdate({
-          target: [userWordState.userId, userWordState.wordId],
-          set: {
-            stability: sql`excluded.stability`,
-            difficulty: sql`excluded.difficulty`,
-            reps: sql`excluded.reps`,
-            lapses: sql`excluded.lapses`,
-            nextReview: sql`excluded.next_review`,
-            updatedAt: sql`excluded.updated_at`,
-          },
-        });
+        .onConflictDoNothing({ target: reviewEvents.eventId })
+        .returning({ eventId: reviewEvents.eventId });
+      acceptedEvents = inserted.length;
     }
-  }
 
-  // 4) 下发增量变更：lastSyncAt 之后有更新的一切
-  const serverTime = Date.now();
-  const since = body.lastSyncAt;
+    // 2) LWW 设置合并；同一批次同 key 只保留最后一条
+    const incomingSettings = new Map<
+      string,
+      { key: string; value: string; updatedAt: number }
+    >();
+    for (const change of body.settingChanges ?? []) {
+      incomingSettings.set(change.key, change);
+    }
 
-  const changedStates = await db
-    .select()
-    .from(userWordState)
-    .where(and(eq(userWordState.userId, userId), gt(userWordState.updatedAt, since)));
+    if (incomingSettings.size > 0) {
+      const keys = [...incomingSettings.keys()];
+      const existing = await tx
+        .select({ key: settings.key, updatedAt: settings.updatedAt })
+        .from(settings)
+        .where(and(eq(settings.userId, userId), inArray(settings.key, keys)));
 
-  const changedSettings = await db
-    .select()
-    .from(settings)
-    .where(and(eq(settings.userId, userId), gt(settings.updatedAt, since)));
+      const existingAt = new Map(existing.map((row) => [row.key, row.updatedAt]));
+      const rows = [...incomingSettings.values()]
+        .filter((change) => {
+          const stored = existingAt.get(change.key);
+          return stored === undefined || stored < change.updatedAt;
+        })
+        .map((change) => ({
+          userId,
+          key: change.key,
+          value: change.value,
+          updatedAt: change.updatedAt,
+        }));
 
-  const stateChanges: StateChange[] = changedStates.map((s) => ({
-    userId: s.userId,
-    wordId: s.wordId,
-    stability: s.stability,
-    difficulty: s.difficulty,
-    reps: s.reps,
-    lapses: s.lapses,
-    nextReview: s.nextReview,
-    updatedAt: s.updatedAt,
-  }));
+      if (rows.length > 0) {
+        await tx
+          .insert(settings)
+          .values(rows)
+          .onConflictDoUpdate({
+            target: [settings.userId, settings.key],
+            set: {
+              value: sql`excluded.value`,
+              updatedAt: sql`excluded.updated_at`,
+            },
+          });
+      }
+    }
 
-  const settingChanges: SettingChange[] = changedSettings.map((s) => ({
-    key: s.key,
-    value: s.value,
-    updatedAt: s.updatedAt,
-  }));
+    // 3) 在锁内读取完整历史并重算受影响的词
+    if (acceptedEvents > 0) {
+      const affectedWordIds = [...new Set(body.events.map((e) => e.wordId))];
+      const [history, currentStates] = await Promise.all([
+        tx
+          .select({
+            wordId: reviewEvents.wordId,
+            grade: reviewEvents.grade,
+            reviewedAt: reviewEvents.reviewedAt,
+          })
+          .from(reviewEvents)
+          .where(
+            and(eq(reviewEvents.userId, userId), inArray(reviewEvents.wordId, affectedWordIds))
+          )
+          .orderBy(asc(reviewEvents.reviewedAt)),
+        tx
+          .select({
+            wordId: userWordState.wordId,
+            stability: userWordState.stability,
+            difficulty: userWordState.difficulty,
+            reps: userWordState.reps,
+            lapses: userWordState.lapses,
+          })
+          .from(userWordState)
+          .where(
+            and(
+              eq(userWordState.userId, userId),
+              inArray(userWordState.wordId, affectedWordIds)
+            )
+          ),
+      ]);
 
-  const response: SyncResponse = {
-    serverTime,
-    stateChanges,
-    settings: settingChanges,
-    acceptedEvents,
-  };
+      const updates = planStateUpdates(affectedWordIds, history, currentStates);
+      if (updates.length > 0) {
+        await tx
+          .insert(userWordState)
+          .values(
+            updates.map((u) => ({
+              userId,
+              wordId: u.wordId,
+              stability: u.stability,
+              difficulty: u.difficulty,
+              reps: u.reps,
+              lapses: u.lapses,
+              nextReview: u.nextReview,
+              updatedAt: u.updatedAt,
+            }))
+          )
+          .onConflictDoUpdate({
+            target: [userWordState.userId, userWordState.wordId],
+            set: {
+              stability: sql`excluded.stability`,
+              difficulty: sql`excluded.difficulty`,
+              reps: sql`excluded.reps`,
+              lapses: sql`excluded.lapses`,
+              nextReview: sql`excluded.next_review`,
+              updatedAt: sql`excluded.updated_at`,
+            },
+          });
+      }
+    }
+
+    // 4) 同一事务内读取增量，确保返回的是刚刚提交（事务内可见）的完整状态。
+    const serverTime = Date.now();
+    const since = body.lastSyncAt;
+    const changedStates = await tx
+      .select()
+      .from(userWordState)
+      .where(and(eq(userWordState.userId, userId), gt(userWordState.updatedAt, since)));
+    const changedSettings = await tx
+      .select()
+      .from(settings)
+      .where(and(eq(settings.userId, userId), gt(settings.updatedAt, since)));
+
+    const stateChanges: StateChange[] = changedStates.map((s) => ({
+      userId: s.userId,
+      wordId: s.wordId,
+      stability: s.stability,
+      difficulty: s.difficulty,
+      reps: s.reps,
+      lapses: s.lapses,
+      nextReview: s.nextReview,
+      updatedAt: s.updatedAt,
+    }));
+    const settingChanges: SettingChange[] = changedSettings.map((s) => ({
+      key: s.key,
+      value: s.value,
+      updatedAt: s.updatedAt,
+    }));
+
+    return { serverTime, stateChanges, settings: settingChanges, acceptedEvents };
+  });
   return c.json(response);
 });

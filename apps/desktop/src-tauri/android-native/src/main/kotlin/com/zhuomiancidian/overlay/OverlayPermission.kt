@@ -8,8 +8,8 @@ import android.provider.Settings
 /**
  * 悬浮窗权限判定与申请入口。
  *
- * 独立成 object 的原因：Service（回写 status.json、决定要不要 addView）、
- * 宿主 Activity（申请授权）和启动器（拉起前检查）都要查同一件事，
+ * 独立成 object 的原因：Service（决定要不要 addView）、
+ * Tauri mobile plugin（申请授权）和启动器（拉起前检查）都要查同一件事，
  * 集中一处避免三处口径不一致。这里不复用桌面端 pet 的权限逻辑——
  * 桌面端没有 SYSTEM_ALERT_WINDOW 概念。
  */

@@ -35,7 +35,7 @@ pub static HIT_REGIONS: Mutex<Vec<HitRegion>> = Mutex::new(Vec::new());
 mod desktop_impl {
     use super::HIT_REGIONS;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Condvar, Mutex, OnceLock};
     use tauri::WebviewWindow;
 
     /// 当前是否处于穿透模式（按住左键拖动时保留命中模式）
@@ -44,11 +44,40 @@ mod desktop_impl {
     /// 取锁时容忍中毒：命中检测线程每 40ms 取一次锁，任何一次 panic 都会让锁永久中毒，
     /// 之后 `unwrap()` 会次次 panic，浮窗等于彻底失效；这里退化为继续用旧数据。
     fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-        mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        mutex
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// 命中检测线程只启动一次，重复调用不会叠加轮询线程
     static LOOP_RUNNING: AtomicBool = AtomicBool::new(false);
+
+    struct LoopControl {
+        active: Mutex<bool>,
+        wake: Condvar,
+    }
+
+    static LOOP_CONTROL: OnceLock<Arc<LoopControl>> = OnceLock::new();
+
+    fn loop_control() -> &'static Arc<LoopControl> {
+        LOOP_CONTROL.get_or_init(|| {
+            Arc::new(LoopControl {
+                active: Mutex::new(false),
+                wake: Condvar::new(),
+            })
+        })
+    }
+
+    pub fn pause_hit_test_loop() {
+        let control = loop_control();
+        *lock_unpoisoned(&control.active) = false;
+    }
+
+    pub fn resume_hit_test_loop() {
+        let control = loop_control();
+        *lock_unpoisoned(&control.active) = true;
+        control.wake.notify_one();
+    }
 
     /// 初始化悬浮窗：启动后隐藏、默认置顶（配置已在 tauri.conf.json）
     /// 不主动 set_focus：隐藏状态下抢焦点没有意义，还会打断用户当前输入
@@ -80,10 +109,7 @@ mod desktop_impl {
 
     /// Windows: 强制设置 Z 序，避免置顶状态被系统重置
     #[cfg(windows)]
-    fn set_top_band(
-        window: &WebviewWindow,
-        on: bool,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn set_top_band(window: &WebviewWindow, on: bool) -> Result<(), Box<dyn std::error::Error>> {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         };
@@ -139,9 +165,21 @@ mod desktop_impl {
     /// 前端就绪后调用，返回句柄由调用方保存在 Tauri state 中
     pub fn spawn_hit_test_loop(window: WebviewWindow) {
         if LOOP_RUNNING.swap(true, Ordering::SeqCst) {
+            resume_hit_test_loop();
             return;
         }
+        let control = loop_control().clone();
+        resume_hit_test_loop();
         std::thread::spawn(move || loop {
+            let mut active = lock_unpoisoned(&control.active);
+            while !*active {
+                active = control
+                    .wake
+                    .wait(active)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+            drop(active);
+
             std::thread::sleep(std::time::Duration::from_millis(40));
             if !window.is_visible().unwrap_or(false) {
                 continue;
@@ -164,7 +202,10 @@ mod desktop_impl {
 }
 
 #[cfg(desktop)]
-pub use desktop_impl::{apply_clickthrough, init_pet_window, set_pinned, spawn_hit_test_loop};
+pub use desktop_impl::{
+    apply_clickthrough, init_pet_window, pause_hit_test_loop, resume_hit_test_loop, set_pinned,
+    spawn_hit_test_loop,
+};
 
 // 移动端没有桌面浮窗：本模块的四个函数只在 `#[cfg(desktop)]` 下编译。
 // commands.rs 里引用它们的命令在移动端不注册（见 lib.rs 的 invoke_handler），

@@ -6,7 +6,6 @@ import { getCurrentWindow, Window as TauriWindow } from '@tauri-apps/api/window'
 import {
   initDb,
   listDueWords,
-  addReviewEvent,
   getSyncMeta,
   listBookTags,
   getBookStats,
@@ -22,17 +21,15 @@ import {
   login,
   register,
   sendCode,
-  getApiBase,
   setApiBase,
-  pingServer,
   restoreTokens,
   clearTokens,
   submitFeedback,
+  logout,
 } from './api';
 import {
   runSync,
   setCurrentUser,
-  nextEventId,
   startAutoSync,
 } from './sync-engine';
 import { VERIFY_CODE_ENABLED } from '@desk-english/shared/contracts';
@@ -135,6 +132,14 @@ const appWindow = getCurrentWindow();
  * 因此直接渲染设置页（学习计划 + 词库选择 + 搜词），而不是浮窗卡片。
  */
 const isMobile = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+const clientPlatform: 'windows' | 'android' | 'macos' | 'ios' =
+  /android/i.test(navigator.userAgent)
+    ? 'android'
+    : /iphone|ipad|ipod/i.test(navigator.userAgent)
+      ? 'ios'
+      : /macintosh|mac os x/i.test(navigator.userAgent)
+        ? 'macos'
+        : 'windows';
 
 /** 移动端一律当作「设置窗口」路径处理：不穿透、不拖拽、单窗口 */
 const isSettingsWindow = isMobile || appWindow.label === 'main';
@@ -206,6 +211,78 @@ type SettingsTab = 'study' | 'ai' | 'account' | 'about';
 const SETTINGS_TAB_KEY = 'deskenglish.settings-tab';
 const activeSettingsTab = ref<SettingsTab>('study');
 
+/** Android 悬浮词卡状态：权限、前台服务和提示都由原生插件实时返回。 */
+const overlayPermission = ref(false);
+const overlayRunning = ref(false);
+const overlayBusy = ref(false);
+const overlayMessage = ref('');
+
+async function refreshOverlayStatus(): Promise<void> {
+  if (!isMobile) return;
+  try {
+    const status = await invoke<{ granted: boolean; running: boolean }>(
+      'overlay_permission_status'
+    );
+    overlayPermission.value = status.granted;
+    overlayRunning.value = status.running;
+  } catch (err) {
+    overlayMessage.value = `读取悬浮卡状态失败：${errorMessage(err)}`;
+  }
+}
+
+async function requestOverlayPermission(): Promise<void> {
+  overlayBusy.value = true;
+  overlayMessage.value = '';
+  try {
+    await invoke('request_overlay_permission');
+    overlayMessage.value = '请按系统提示授权，返回后再点“启动悬浮卡”。';
+  } catch (err) {
+    overlayMessage.value = `无法打开授权页：${errorMessage(err)}`;
+  } finally {
+    overlayBusy.value = false;
+  }
+}
+
+async function startMobileOverlay(): Promise<void> {
+  overlayBusy.value = true;
+  overlayMessage.value = '';
+  try {
+    await refreshOverlayStatus();
+    if (!overlayPermission.value) {
+      await requestOverlayPermission();
+      return;
+    }
+    const prepared = await invoke<{ count: number }>('prefetch_overlay_batch', {
+      limit: batchSize.value,
+      userId: loginUserId.value,
+    });
+    if (prepared.count === 0) {
+      throw new Error('当前词库没有可显示的单词，请先完成词库初始化');
+    }
+    await invoke('start_floating_overlay');
+    overlayRunning.value = true;
+    overlayMessage.value = '悬浮词卡已启动，可返回桌面使用。';
+  } catch (err) {
+    overlayMessage.value = `启动失败：${errorMessage(err)}`;
+  } finally {
+    overlayBusy.value = false;
+  }
+}
+
+async function stopMobileOverlay(): Promise<void> {
+  overlayBusy.value = true;
+  overlayMessage.value = '';
+  try {
+    await invoke('stop_floating_overlay');
+    overlayRunning.value = false;
+    overlayMessage.value = '悬浮词卡已停止。';
+  } catch (err) {
+    overlayMessage.value = `停止失败：${errorMessage(err)}`;
+  } finally {
+    overlayBusy.value = false;
+  }
+}
+
 function selectSettingsTab(tab: SettingsTab): void {
   activeSettingsTab.value = tab;
 }
@@ -239,13 +316,9 @@ function onSettingsTabStorage(e: StorageEvent): void {
   }
 }
 
-/** 服务端地址（设置页可改，供自建服务端的用户使用） */
-const apiBaseDraft = ref('');
-const serverCheck = ref<'idle' | 'checking' | 'ok' | 'fail'>('idle');
-
 /**
- * AI 释义的取词、分流与表单都收在组合式函数里。
- * 主界面只提供「当前是什么词」和「状态栏怎么提示」两个回调，
+ * AI 释义的取词与表单都收在组合式函数里。
+ * 主界面只提供「当前是什么词」和「浮窗状态栏怎么提示」两个回调，
  * 不反过来被 AI 模块读写自己的状态。
  */
 const {
@@ -267,7 +340,6 @@ const {
   askAi,
 } = useAiExplain({
   currentWord: () => current.value?.word ?? null,
-  isLoggedIn: () => Boolean(loginUserId.value),
   openPanel: async () => {
     if (showDefinition.value) return;
     showDefinition.value = true;
@@ -275,40 +347,41 @@ const {
     await reportHitRegions();
   },
   notify: (patch) => {
+    // 只写浮窗状态栏；设置窗口有自己的就地反馈（aiSettingsMsg），
+    // 更不能再借用 statusDetail——那是账号同步面板的提示位，借了就会串页。
     if (patch.message !== undefined) status.value = patch.message;
     if (patch.warn !== undefined) statusWarn.value = patch.warn;
-    if (patch.detail !== undefined) setStatus(patch.detail);
   },
 });
 
 /** 自定义服务商才需要用户填接口地址，预设厂商用自带的地址 */
 const aiIsCustomProvider = computed(() => aiDraftProvider.value.startsWith('custom-'));
 
-/** AI 释义页当前模式：服务端额度 or 自带密钥表单 */
-const aiMode = ref<'server' | 'self'>('server');
+/** 设置窗口 AI 页的就地反馈（成功/失败都显示在保存按钮旁，不跨页面） */
+const aiSettingsMsg = ref<{ text: string; tone: 'info' | 'error' | 'success' } | null>(null);
 
-function switchAiMode(mode: 'server' | 'self'): void {
-  if (mode === aiMode.value) return;
-  if (mode === 'server' && aiConfig.value) {
-    void removeAiForm();
-  }
-  aiMode.value = mode;
-}
-
-/** 保存自带密钥后留在「我自己的模型」页，让状态与表单一致 */
 async function saveAiSettings(): Promise<void> {
-  await saveAiForm();
-  if (aiConfig.value) aiMode.value = 'self';
+  const error = await saveAiForm();
+  aiSettingsMsg.value = error
+    ? { text: error, tone: 'error' }
+    : { text: `已保存，AI 释义将直连 ${aiDraftPreset.value.label}`, tone: 'success' };
 }
 
-/** AI 可用状态：把内部检测结果翻译成用户能直接看懂的一句话 */
-const aiStateText = computed(() => {
-  if (aiConfig.value) return `本机密钥 · ${getPreset(aiConfig.value.provider).label}`;
-  if (!loginUserId.value) return '未配置：登录可用，或填自己的密钥';
-  if (serverCheck.value === 'checking') return '正在检测…';
-  if (serverCheck.value === 'fail') return '暂时连不上，稍后再试';
-  return '已就绪（服务端额度）';
-});
+async function clearAiSettings(): Promise<void> {
+  try {
+    await removeAiForm();
+    aiSettingsMsg.value = { text: '已清除本机密钥', tone: 'info' };
+  } catch (err) {
+    aiSettingsMsg.value = { text: `清除失败：${errorMessage(err)}`, tone: 'error' };
+  }
+}
+
+/** AI 可用状态：只取决于本机是否配了密钥，与登录无关 */
+const aiStateText = computed(() =>
+  aiConfig.value
+    ? `已配置 · ${getPreset(aiConfig.value.provider).label}`
+    : '未配置：填一个密钥即可使用'
+);
 
 /** 浮窗置顶：默认开；关掉后卡片不再压住其他程序窗口 */
 const pinned = ref(true);
@@ -349,8 +422,10 @@ let unlisteners: UnlistenFn[] = [];
 let codeTimer: number | undefined;
 /** 命中矩形低频重报定时器（仅浮窗） */
 let hitTimer: number | undefined;
+let gradingInFlight = false;
 /** 后台自动同步的停止函数，卸载时必须调用，否则定时器会一直留在后台 */
 let stopAutoSync: (() => void) | undefined;
+let loadWordsSeq = 0;
 
 /** 进度：已评分 / 本轮总数 */
 const progress = computed(() =>
@@ -363,14 +438,12 @@ onMounted(async () => {
     await initDb();
     await getSyncMeta(); // 确保设备元数据已初始化
 
-    // 恢复自定义服务端地址：必须早于任何网络请求（登录恢复、同步、AI）
+    // 恢复自定义服务端地址：必须早于任何网络请求（登录恢复、同步）
     const savedApiBase = await getSetting('api_base');
     if (savedApiBase) setApiBase(savedApiBase);
-    apiBaseDraft.value = getApiBase();
 
-    // 恢复本机 AI 配置：自带密钥时连登录都不需要，所以放在登录恢复之前
+    // 恢复本机 AI 配置：配了密钥 AI 释义直接可用，与登录无关
     await loadSavedConfig();
-    if (aiConfig.value) aiMode.value = 'self';
 
     // 加载可用词库：按学习难度排序，界面顺序不随 SQL 返回顺序变化
     availableBooks.value = sortBooks(await listBookTags());
@@ -400,10 +473,14 @@ onMounted(async () => {
       loginUserId.value = restoredUserId;
       setCurrentUser(restoredUserId);
       accountLabel.value = '已登录账户';
-      status.value = '正在恢复登录…';
-      // 刷新 token 并拉一次同步；失败不阻断本地背词，只降级为离线
-      const synced = await runSync().catch(() => null);
-      status.value = synced ? '已登录 · 已同步' : '已登录 · 离线模式';
+      if (isSettingsWindow) {
+        status.value = '已登录';
+      } else {
+        status.value = '正在恢复登录…';
+        // 只有浮窗负责启动同步，避免 pet/main 两个 WebView 同时刷新 token。
+        const synced = await runSync().catch(() => null);
+        status.value = synced ? '已登录 · 已同步' : '已登录 · 离线模式';
+      }
     }
 
     await loadWords();
@@ -443,9 +520,11 @@ onMounted(async () => {
       }
       window.addEventListener('storage', onSettingsTabStorage);
 
-      // 后台静默检查更新：只在设置窗口做，且不打扰用户学习。
+      if (isMobile) void refreshOverlayStatus();
+
+      // 后台静默检查更新：仅桌面端；Android 更新器不参与移动构建。
       // 失败静默忽略（未配置 pubkey、离线等都属于正常情况）。
-      void doCheckUpdate().catch(() => {});
+      if (!isMobile) void doCheckUpdate().catch(() => {});
       return;
     }
 
@@ -529,13 +608,18 @@ async function reportHitRegions(): Promise<void> {
 
 /** ============ 学习流程 ============ */
 async function loadWords(): Promise<void> {
-  words.value = await listDueWords(loginUserId.value, currentBook.value, batchSize.value);
+  const requestId = ++loadWordsSeq;
+  const book = currentBook.value;
+  const loaded = await listDueWords(loginUserId.value, book, batchSize.value);
+  if (requestId !== loadWordsSeq) return;
+  words.value = loaded;
   index.value = 0;
   resetCardState();
   
   // 加载词库统计
-  const stats = await getBookStats(currentBook.value);
-  bookStats.value[currentBook.value] = stats;
+  const stats = await getBookStats(book);
+  if (requestId !== loadWordsSeq) return;
+  bookStats.value[book] = stats;
   
   if (words.value.length === 0) {
     status.value = '今日复习已完成';
@@ -633,26 +717,23 @@ function resetCardState(): void {
 
 /** 评分（1-4）后写入事件并切换下一个词 */
 async function grade(g: 1 | 2 | 3 | 4): Promise<void> {
-  if (!current.value) return;
+  if (!current.value || gradingInFlight) return;
+  gradingInFlight = true;
   try {
-    const eventId = await nextEventId();
-    const meta = await getSyncMeta();
-    await addReviewEvent(
-      {
-        eventId,
-        wordId: current.value.id,
-        grade: g,
-        reviewedAt: Date.now(),
-        deviceId: meta.device_id,
-      },
-      loginUserId.value
-    );
+    await invoke('append_review_event', {
+      userId: loginUserId.value,
+      wordId: current.value.id,
+      grade: g,
+      reviewedAt: Date.now(),
+    });
   } catch (err) {
     status.value = '本地保存失败，请重试';
     statusWarn.value = true;
     setStatus(errorMessage(err), 'error');
     console.error('[DeskEnglish] 保存复习事件失败:', err);
     return;
+  } finally {
+    gradingInFlight = false;
   }
 
   index.value += 1;
@@ -691,6 +772,17 @@ async function flip(): Promise<void> {
 /** 播放发音 */
 async function speak(): Promise<void> {
   if (!current.value) return;
+  if (isMobile && 'speechSynthesis' in window) {
+    try {
+      const utterance = new SpeechSynthesisUtterance(current.value.word);
+      utterance.lang = 'en-US';
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utterance);
+      return;
+    } catch (err) {
+      console.warn('[DeskEnglish] Web Speech API 发音失败:', err);
+    }
+  }
   try {
     await invoke('speak_text', { text: current.value.word });
     // 上一次失败留下的告警要清掉，否则用户会以为一直有问题
@@ -713,27 +805,9 @@ async function goConfigureAi(): Promise<void> {
   await focusSettingsTab('ai');
 }
 
-/** AI 区点「去登录」：切到账号分区 */
+/** 浮窗点账号图标：切到账号分区 */
 async function openAccountTab(): Promise<void> {
   await focusSettingsTab('account');
-}
-
-/** 保存服务端地址并立即生效 */
-async function saveApiBase(): Promise<void> {
-  const before = getApiBase();
-  const next = setApiBase(apiBaseDraft.value);
-  apiBaseDraft.value = next;
-  if (next !== before) await setSetting('api_base', next);
-  serverCheck.value = 'idle';
-  setStatus('服务端地址已保存', 'success');
-}
-
-/** 检测服务端是否在线（只打 /health，不消耗 AI 配额） */
-async function checkServer(): Promise<void> {
-  serverCheck.value = 'checking';
-  const ok = await pingServer();
-  serverCheck.value = ok ? 'ok' : 'fail';
-  setStatus(ok ? '服务端连接正常' : '暂时连不上服务端，请稍后再试', ok ? 'success' : 'error');
 }
 
 
@@ -816,7 +890,7 @@ async function doLogin(payload: LoginPayload): Promise<void> {
     const isEmail = target.includes('@');
     const base = {
       deviceId: (await getSyncMeta()).device_id,
-      platform: 'windows' as const,
+      platform: clientPlatform,
     };
     const identity = isEmail ? { email: target } : { phone: target };
 
@@ -854,8 +928,11 @@ function maskAccount(target: string, kind: 'email' | 'phone'): string {
   return target.length > 4 ? `${'*'.repeat(target.length - 4)}${target.slice(-4)}` : target;
 }
 
-function doLogout(): void {
-  clearTokens();
+async function doLogout(): Promise<void> {
+  await logout().catch(() => {});
+  await clearTokens().catch((err) => {
+    console.warn('[DeskEnglish] 清除本机凭据失败:', err);
+  });
   loginUserId.value = null;
   accountLabel.value = '';
   setCurrentUser(null);
@@ -942,6 +1019,9 @@ const uninstallError = ref('');
 const cancelUninstallButton = ref<HTMLButtonElement | null>(null);
 
 function requestUninstall(): void {
+  // Android 由系统管理卸载。继续调用桌面的 uninstall_app 只会得到
+  // “无法启动卸载程序”的错误，因此移动端不打开这个确认框。
+  if (isMobile) return;
   uninstallError.value = '';
   showUninstallDialog.value = true;
   void nextTick(() => cancelUninstallButton.value?.focus());
@@ -1143,6 +1223,43 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
             </div>
           </div>
         </div>
+
+        <div v-if="isMobile" class="field-group">
+          <h2 class="group-title">Android 悬浮词卡</h2>
+          <div class="panel">
+            <div class="inline-row">
+              <div>
+                <div class="row-label">{{ overlayRunning ? '正在桌面显示' : '在其他应用上方背单词' }}</div>
+                <div class="row-desc">
+                  {{ overlayPermission ? '悬浮窗权限已授予' : '首次使用需要授予“显示在其他应用上层”权限' }}
+                </div>
+              </div>
+              <span class="status-pill"><span class="status-dot"></span>{{ overlayRunning ? '运行中' : '已停止' }}</span>
+            </div>
+            <div class="panel-actions">
+              <button
+                v-if="!overlayPermission"
+                class="btn btn-primary"
+                :disabled="overlayBusy"
+                @click="requestOverlayPermission"
+              >去授权</button>
+              <button
+                v-else-if="!overlayRunning"
+                class="btn btn-primary"
+                :disabled="overlayBusy"
+                @click="startMobileOverlay"
+              >启动悬浮卡</button>
+              <button
+                v-else
+                class="btn"
+                :disabled="overlayBusy"
+                @click="stopMobileOverlay"
+              >停止悬浮卡</button>
+              <button class="btn" :disabled="overlayBusy" @click="refreshOverlayStatus">刷新状态</button>
+            </div>
+            <div v-if="overlayMessage" class="overlay-status info" role="status">{{ overlayMessage }}</div>
+          </div>
+        </div>
       </section>
 
       <!-- AI 释义 -->
@@ -1154,135 +1271,99 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
 
         <div class="field-group">
           <div class="panel">
-            <div class="segmented" role="group" aria-label="释义方式">
-              <button :aria-pressed="aiMode === 'server'" @click="switchAiMode('server')">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
-                服务端 · 推荐
-              </button>
-              <button :aria-pressed="aiMode === 'self'" @click="switchAiMode('self')">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.6 7.6a5 5 0 0 0-7.1 7.1l-2.2 2.2m2.2-2.2a5 5 0 0 1 7.1-7.1"/></svg>
-                我自己的模型
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- 服务端模式 -->
-        <div v-if="aiMode === 'server'" class="field-group">
-          <div class="panel server-hero">
             <span class="status-pill"><span class="status-dot"></span>{{ aiStateText }}</span>
-            <h3>直接用，不用填任何东西</h3>
-            <p>释义由服务端生成，额度由我们承担。首次使用需要登录一次。</p>
-            <div class="hero-actions">
-              <button v-if="!loginUserId" class="btn btn-primary" @click="openAccountTab">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>
-                去登录
+            <p class="hint">
+              在单词卡点 AI 图标即可取释义。请求直接从这台设备发给所选厂商，
+              不经过我们的服务器，也不需要登录。
+            </p>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <h2 class="group-title">选择模型</h2>
+          <div class="model-grid">
+            <button
+              v-for="p in AI_PROVIDERS"
+              :key="p.id"
+              :class="['model-card', { on: aiDraftProvider === p.id }]"
+              :aria-pressed="aiDraftProvider === p.id"
+              @click="aiDraftProvider = p.id; onAiProviderChange(); aiSettingsMsg = null"
+            >
+              <span class="model-glyph">{{ p.label.slice(0, 1).toUpperCase() }}</span>
+              <span class="model-text">
+                <b>{{ p.label }}</b>
+                <small>{{ p.protocol === 'anthropic' ? 'Anthropic 格式' : 'OpenAI 格式' }}</small>
+              </span>
+            </button>
+          </div>
+          <p class="hint">密钥只保存在这台设备的安全存储中，不上传，也不参与同步。</p>
+        </div>
+
+        <div class="field-group">
+          <div class="panel">
+            <label class="field-label" for="ai-key">API Key</label>
+            <div class="input-with-btn">
+              <input
+                id="ai-key"
+                v-model="aiDraftKey"
+                class="field mono"
+                :type="aiShowKey ? 'text' : 'password'"
+                placeholder="粘贴厂商控制台生成的密钥"
+                autocomplete="off"
+                spellcheck="false"
+                @input="aiSettingsMsg = null"
+              />
+              <button class="btn" @click="aiShowKey = !aiShowKey">{{ aiShowKey ? '隐藏' : '显示' }}</button>
+            </div>
+
+            <template v-if="aiIsCustomProvider">
+              <label class="field-label" for="ai-base">接口地址</label>
+              <input
+                id="ai-base"
+                v-model="aiDraftBase"
+                class="field mono"
+                placeholder="https://api.example.com/v1"
+                spellcheck="false"
+                @input="aiSettingsMsg = null"
+              />
+            </template>
+
+            <label class="field-label" for="ai-model">模型名</label>
+            <input
+              id="ai-model"
+              v-model="aiDraftModel"
+              class="field mono"
+              placeholder="如 deepseek-chat / qwen-plus"
+              spellcheck="false"
+              @input="aiSettingsMsg = null"
+            />
+
+            <p class="hint">{{ aiDraftPreset.hint }}</p>
+
+            <!-- 就地反馈：保存成功/失败都显示在按钮旁，不借用其他页面的状态位 -->
+            <div v-if="aiSettingsMsg" class="overlay-status" :class="aiSettingsMsg.tone" role="status">
+              {{ aiSettingsMsg.text }}
+            </div>
+
+            <div class="panel-actions">
+              <button class="btn btn-primary" @click="saveAiSettings">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
+                保存配置
               </button>
-              <button class="btn" :disabled="serverCheck === 'checking'" @click="checkServer">
-                {{ serverCheck === 'checking' ? '检测中…' : '检测连接' }}
+              <button v-if="aiConfig" class="btn" @click="clearAiSettings">清除密钥</button>
+              <button v-if="aiDraftPreset.keyUrl" class="link" @click="openProviderKeyPage">
+                去 {{ aiDraftPreset.label }} 申请密钥 ↗
               </button>
             </div>
           </div>
         </div>
-
-        <!-- 自带密钥模式 -->
-        <template v-else>
-          <div class="field-group">
-            <h2 class="group-title">选择模型</h2>
-            <div class="model-grid">
-              <button
-                v-for="p in AI_PROVIDERS"
-                :key="p.id"
-                :class="['model-card', { on: aiDraftProvider === p.id }]"
-                :aria-pressed="aiDraftProvider === p.id"
-                @click="aiDraftProvider = p.id; onAiProviderChange()"
-              >
-                <span class="model-glyph">{{ p.label.slice(0, 1).toUpperCase() }}</span>
-                <span class="model-text">
-                  <b>{{ p.label }}</b>
-                  <small>{{ p.protocol === 'anthropic' ? 'Anthropic 格式' : 'OpenAI 格式' }}</small>
-                </span>
-              </button>
-            </div>
-            <p class="hint">密钥只保存在这台电脑，不上传，也不参与同步。</p>
-          </div>
-
-          <div class="field-group">
-            <div class="panel">
-              <label class="field-label" for="ai-key">API Key</label>
-              <div class="input-with-btn">
-                <input
-                  id="ai-key"
-                  v-model="aiDraftKey"
-                  class="field mono"
-                  :type="aiShowKey ? 'text' : 'password'"
-                  placeholder="粘贴厂商控制台生成的密钥"
-                  autocomplete="off"
-                  spellcheck="false"
-                />
-                <button class="btn" @click="aiShowKey = !aiShowKey">{{ aiShowKey ? '隐藏' : '显示' }}</button>
-              </div>
-
-              <template v-if="aiIsCustomProvider">
-                <label class="field-label" for="ai-base">接口地址</label>
-                <input
-                  id="ai-base"
-                  v-model="aiDraftBase"
-                  class="field mono"
-                  placeholder="https://api.example.com/v1"
-                  spellcheck="false"
-                />
-              </template>
-
-              <label class="field-label" for="ai-model">模型名</label>
-              <input
-                id="ai-model"
-                v-model="aiDraftModel"
-                class="field mono"
-                placeholder="如 deepseek-chat / qwen-plus"
-                spellcheck="false"
-              />
-
-              <p class="hint">{{ aiDraftPreset.hint }}</p>
-
-              <div class="panel-actions">
-                <button class="btn btn-primary" @click="saveAiSettings">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
-                  保存配置
-                </button>
-                <button v-if="aiDraftPreset.keyUrl" class="link" @click="openProviderKeyPage">
-                  去 {{ aiDraftPreset.label }} 申请密钥 ↗
-                </button>
-              </div>
-            </div>
-          </div>
-        </template>
-
-        <details class="advanced">
-          <summary>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
-            高级 · 自建服务端地址
-          </summary>
-          <div class="panel">
-            <input
-              v-model="apiBaseDraft"
-              class="field mono"
-              placeholder="http://localhost:8787"
-              spellcheck="false"
-              aria-label="服务端地址"
-              @keyup.enter="saveApiBase"
-            />
-            <div class="panel-actions"><button class="btn" @click="saveApiBase">保存地址</button></div>
-            <p class="hint">只有自己部署了服务端才需要改这里，普通用户保持默认。</p>
-          </div>
-        </details>
       </section>
 
       <!-- 账号同步 -->
       <section v-show="activeSettingsTab === 'account'" class="settings-view" aria-label="账号同步">
         <header class="view-head">
           <h1>账号同步</h1>
-          <p>不登录也能背单词。登录只用于多设备同步和服务端 AI 额度。</p>
+          <p>不登录也能背单词、用 AI 释义。登录只用于多设备之间同步学习进度。</p>
         </header>
 
         <div class="field-group">
@@ -1310,7 +1391,7 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
       <section v-show="activeSettingsTab === 'about'" class="settings-view" aria-label="关于">
         <header class="view-head">
           <h1>关于</h1>
-          <p>版本、更新与卸载。</p>
+          <p>版本与安装信息。</p>
         </header>
 
         <div class="field-group">
@@ -1320,9 +1401,12 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
                 <div class="version-big">{{ appVersion || '—' }}</div>
                 <div class="about-stats">词库 v{{ seedVersion }} · {{ totalWords.toLocaleString() }} 词 · 词典 {{ dictCount.toLocaleString() }} 条</div>
               </div>
-              <span class="status-pill"><span class="status-dot"></span>{{ updateStatus.kind === 'available' || updateStatus.kind === 'ready' ? '有新版本' : '已是最新版本' }}</span>
+              <span class="status-pill">
+                <span class="status-dot"></span>
+                {{ isMobile ? 'Android 版' : updateStatus.kind === 'available' || updateStatus.kind === 'ready' ? '有新版本' : '已是最新版本' }}
+              </span>
             </div>
-            <div class="panel-actions">
+            <div v-if="!isMobile" class="panel-actions">
               <button
                 class="btn"
                 :disabled="updateStatus.kind === 'checking' || updateStatus.kind === 'downloading'"
@@ -1349,7 +1433,10 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
           </div>
         </div>
 
-        <div class="danger-zone">
+        <div v-if="isMobile" class="danger-zone mobile-uninstall-note">
+          <p>卸载请长按桌面图标选择“卸载”，或前往系统“设置 → 应用”中找到桌面词点。</p>
+        </div>
+        <div v-else class="danger-zone">
           <button class="btn btn-danger" @click="requestUninstall">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
             卸载桌面词点
@@ -1640,13 +1727,10 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
               <!-- 失败：说明原因 + 给一个能走下去的按钮，而不是甩报错 -->
               <div v-if="aiError" class="ai-error">
                 <div class="ai-error-text">{{ aiError.message }}</div>
-                <button v-if="aiError.code === 'unauthorized'" class="ai-action" @click="openAccountTab">
-                  去登录
-                </button>
-                <button v-else-if="aiError.code === 'not-configured'" class="ai-action" @click="goConfigureAi">
+                <button v-if="aiError.code === 'not-configured'" class="ai-action" @click="goConfigureAi">
                   去配置
                 </button>
-                <button v-else-if="aiError.code === 'network' || aiError.code === 'unknown'" class="ai-action" @click="askAi">
+                <button v-else-if="aiError.code === 'network' || aiError.code === 'unknown' || aiError.code === 'quota'" class="ai-action" @click="askAi">
                   重试
                 </button>
               </div>

@@ -23,10 +23,14 @@ export function createSyncMetaRepository(db: SqlExecutor) {
     const deviceId = crypto.randomUUID();
     await db.execute(
       `INSERT INTO english_study_sync_meta (id, device_id, last_sync_at, local_seq)
-       VALUES (1, $1, 0, 0)`,
+       VALUES (1, $1, 0, 0)
+       ON CONFLICT(id) DO NOTHING`,
       [deviceId]
     );
-    return { device_id: deviceId, last_sync_at: 0, local_seq: 0 };
+    const inserted = await db.select<SyncMeta[]>(
+      `SELECT device_id, last_sync_at, local_seq FROM english_study_sync_meta WHERE id = 1`
+    );
+    return inserted[0];
   }
 
   /** 更新同步游标：只在下行成功之后推进 */

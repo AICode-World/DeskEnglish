@@ -51,6 +51,9 @@ export function readConfig(env: Record<string, string | undefined> = process.env
       );
     }
   }
+  if (isProduction && secret && secret.length < 32) {
+    throw new Error('生产环境 JWT_SECRET 至少需要 32 个字符');
+  }
 
   return {
     isProduction,

@@ -210,7 +210,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-top: 8vh;
+  padding: max(16px, env(safe-area-inset-top)) 12px 16px;
   z-index: 9999;
   pointer-events: auto;
 }
@@ -218,6 +218,7 @@ onBeforeUnmount(() => {
 .search-panel {
   width: min(680px, 92vw);
   max-height: 74vh;
+  max-height: 74dvh;
   background: #fff;
   border-radius: 14px;
   box-shadow: 0 20px 60px rgba(15, 23, 42, 0.28);
@@ -323,6 +324,7 @@ onBeforeUnmount(() => {
 }
 
 .result-item {
+  min-height: 44px;
   padding: 10px 12px;
   border-radius: 8px;
   cursor: pointer;
@@ -420,5 +422,12 @@ onBeforeUnmount(() => {
   border-top: 1px solid #e5e7eb;
   font-size: 12px;
   color: #9ca3af;
+}
+
+@media (max-width: 600px) {
+  .search-overlay { padding-top: max(10px, env(safe-area-inset-top)); }
+  .search-panel { width: 100%; max-height: 88dvh; }
+  .search-head { padding: 10px 12px; }
+  .search-foot { font-size: 11px; }
 }
 </style>

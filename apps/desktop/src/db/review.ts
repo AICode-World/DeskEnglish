@@ -34,13 +34,17 @@ export function createReviewRepository(db: SqlExecutor) {
   }
 
   /** 读取待同步事件（SQL 列别名映射为 TS 驼峰字段名） */
-  async function listUnsyncedEvents(): Promise<
+  async function listUnsyncedEvents(userId: string | null): Promise<
     Array<SyncEventInput & { user_id: string | null }>
   > {
     return db.select<Array<SyncEventInput & { user_id: string | null }>>(
       `SELECT event_id AS eventId, user_id, word_id AS wordId,
               grade, reviewed_at AS reviewedAt, device_id AS deviceId
-       FROM english_study_review_events WHERE synced = 0 ORDER BY reviewed_at`
+       FROM english_study_review_events
+       WHERE synced = 0
+         AND (($1 IS NULL AND user_id IS NULL) OR user_id = $1)
+       ORDER BY reviewed_at`,
+      [userId]
     );
   }
 

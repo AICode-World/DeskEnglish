@@ -7,6 +7,8 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
+import { secureHeaders } from 'hono/secure-headers';
+import { bodyLimit } from 'hono/body-limit';
 import { authRoutes } from './routes/auth';
 import { feedbackRoutes } from './routes/feedback';
 import { syncRoutes } from './routes/sync';
@@ -18,6 +20,13 @@ const app = new Hono<{ Variables: AuthVariables }>();
 
 /** 中间件 */
 app.use('*', logger());
+app.use(
+  '*',
+  secureHeaders({
+    // API 被 Tauri WebView 跨源调用，跨源访问边界由 CORS 白名单控制。
+    crossOriginResourcePolicy: false,
+  })
+);
 /**
  * 允许的来源。
  * Tauri 各平台的应用来源不同，漏一个就会表现为 CORS 错误、请求直接被拦：
@@ -49,6 +58,13 @@ app.use(
     origin: allowedOrigins,
     allowHeaders: ['Content-Type', 'Authorization'],
     allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+  })
+);
+app.use(
+  '/api/*',
+  bodyLimit({
+    maxSize: 2 * 1024 * 1024,
+    onError: (c) => c.json({ error: 'PAYLOAD_TOO_LARGE', message: '请求体过大' }, 413),
   })
 );
 

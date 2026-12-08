@@ -2,9 +2,8 @@
  * Android 悬浮窗桥接层（控制面 + 数据面）
  *
  * 设计取舍：
- * 1. 控制面走应用私有目录下的文件轮询（Rust 写 control.json，Kotlin 读；
- *    Kotlin 写 status.json，Rust/前端读），不接 Tauri Plugin / JNI，
- *    避免把 Android 原生代码与桌面 Tauri 命令绑死。
+ * 1. 启动、停止、权限与安全存储通过 Tauri mobile plugin 完成；
+ *    卡片批次与评分事件仍走应用私有目录文件，便于 Service 被回收后恢复。
  * 2. 悬浮窗完全绕开 overlay.rs 的 mobile_impl 空壳：那个模块是桌面 pet 窗口
  *    在移动端的编译垫片，不是系统悬浮窗实现；这里只做跨进程数据交换。
  * 3. 悬浮窗事件用 `ov-<UUID>` 自发号，按 event_id 字符串主键幂等去重。
@@ -13,8 +12,7 @@
  *
  * 桌面端：所有命令先经 ensure_android() 返回 BRIDGE_UNAVAILABLE，不会真正读写文件；
  * 桥接代码本身全平台编译，桌面 / Android 两端都能用 cargo check 覆盖类型检查。
- * 【待真机验证】app_data_dir()/overlay 在 Android 上的实际可写路径与文件权限；
- *   以及 control.json 的监听链路能否覆盖「从主 Activity 点启动」这一场景。
+ * 【待真机验证】app_data_dir()/overlay 在 Android 上的实际可写路径与文件权限。
  */
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -79,16 +77,6 @@ pub struct DrainResult {
     pub failed: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct OverlayControl {
-    #[serde(rename = "type")]
-    kind: String,
-    seq: u64,
-    command: String,
-    payload: serde_json::Value,
-    timestamp_ms: i64,
-}
-
 fn ensure_android() -> Result<(), String> {
     if cfg!(target_os = "android") {
         Ok(())
@@ -138,38 +126,6 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn next_control_seq(dir: &Path) -> u64 {
-    let text = fs::read_to_string(dir.join("control.json")).unwrap_or_default();
-    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
-    value.get("seq").and_then(|v| v.as_u64()).unwrap_or(0) + 1
-}
-
-/// 控制面：Rust 写 control.json，Kotlin 轮询读取。
-/// seq 单调递增，避免 Kotlin 漏掉同一命令的重复下发。
-pub fn write_control(app: &AppHandle, command: &str, seq: u64) -> Result<(), String> {
-    let dir = overlay_dir(app)?;
-    let control = OverlayControl {
-        kind: "control".to_string(),
-        seq,
-        command: command.to_string(),
-        payload: serde_json::json!({}),
-        timestamp_ms: now_ms(),
-    };
-    let bytes = serde_json::to_vec(&control).map_err(|e| format!("序列化控制指令失败: {e}"))?;
-    atomic_write(&dir.join("control.json"), &bytes)
-}
-
-/// 状态面：Kotlin 写 status.json，前端读；文件缺失或字段缺失按 false 处理。
-pub fn read_status(app: &AppHandle) -> Result<OverlayStatus, String> {
-    let path = overlay_dir(app)?.join("status.json");
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(OverlayStatus::default()),
-        Err(err) => return Err(format!("读取悬浮窗状态失败: {err}")),
-    };
-    serde_json::from_str(&text).map_err(|e| format!("解析悬浮窗状态失败: {e}"))
-}
-
 async fn open_db_pool(app: &AppHandle) -> Result<sqlx::SqlitePool, String> {
     let config_dir = app
         .path()
@@ -187,79 +143,55 @@ async fn open_db_pool(app: &AppHandle) -> Result<sqlx::SqlitePool, String> {
         .map_err(|e| format!("打开本地词库失败: {e}"))
 }
 
-/// Android 上凭据只落 auth.json（见 commands.rs 的 auth_file），
-/// 这里只读 user_id 用于 LEFT JOIN；不触碰 token 内容。
-/// 【待真机验证】登录后 auth.json 的实际落盘路径。
-fn current_user_id(app: &AppHandle) -> Option<String> {
-    let dir = app.path().app_config_dir().ok()?;
-    let text = fs::read_to_string(dir.join("auth.json")).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    value
-        .get("user_id")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-}
-
 async fn current_device_id(pool: &sqlx::SqlitePool) -> Result<String, String> {
-    let device_id: Option<String> = sqlx::query_scalar(
-        "SELECT device_id FROM english_study_sync_meta WHERE id = 1",
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("读取设备标识失败: {e}"))?;
+    let device_id: Option<String> =
+        sqlx::query_scalar("SELECT device_id FROM english_study_sync_meta WHERE id = 1")
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| format!("读取设备标识失败: {e}"))?;
     device_id.ok_or_else(|| "缺少 device_id，请先初始化本地数据库".to_string())
 }
 
 async fn current_book(pool: &sqlx::SqlitePool) -> Result<String, String> {
-    let book: Option<String> = sqlx::query_scalar(
-        "SELECT value FROM english_study_settings WHERE key = 'current_book'",
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("读取当前词库失败: {e}"))?;
-    Ok(book.filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_BOOK.to_string()))
+    let book: Option<String> =
+        sqlx::query_scalar("SELECT value FROM english_study_settings WHERE key = 'current_book'")
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| format!("读取当前词库失败: {e}"))?;
+    Ok(book
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_BOOK.to_string()))
 }
 
 #[tauri::command]
-pub fn overlay_permission_status(app: AppHandle) -> Result<OverlayStatus, String> {
+pub async fn overlay_permission_status(app: AppHandle) -> Result<OverlayStatus, String> {
     ensure_android()?;
-    read_status(&app)
-}
-
-/// 写入一条控制指令（全平台同一份实现，便于两端都做类型检查）。
-///
-/// 控制面只负责写 control.json，真正的「拉起 / 停止服务」由 Kotlin 侧完成：
-/// OverlayBridge 监听文件变化并按 seq 幂等消费，OverlayHostActivity 在前台
-/// 把 start / stop / permission 落到 OverlayServiceLauncher，其余指令交给
-/// OverlayEventBus。
-///
-/// 刻意不接 JNI：Tauri 2.x 的 AppHandle 没有公开的 runtime_handle /
-/// run_on_android_context，且 JNI FindClass 在 attach 线程上取不到 APK 应用类；
-/// 早期的 JNI 尝试从未编译通过，保留只会让 Android target 构建失败。
-/// 桌面端命令仍由 ensure_android() 先行拒绝，不会真正写文件。
-fn dispatch_control(app: &AppHandle, command: &str) -> Result<(), String> {
-    let dir = overlay_dir(app)?;
-    write_control(app, command, next_control_seq(&dir))
+    crate::mobile_services::call(&app, "overlayStatus", serde_json::json!({})).await
 }
 
 #[tauri::command]
-pub fn request_overlay_permission(app: AppHandle) -> Result<(), String> {
+pub async fn request_overlay_permission(app: AppHandle) -> Result<(), String> {
     ensure_android()?;
-    dispatch_control(&app, "permission")
+    let _: serde_json::Value =
+        crate::mobile_services::call(&app, "requestOverlayPermission", serde_json::json!({}))
+            .await?;
+    Ok(())
 }
 
 #[tauri::command]
-pub fn start_floating_overlay(app: AppHandle) -> Result<OverlayAck, String> {
+pub async fn start_floating_overlay(app: AppHandle) -> Result<OverlayAck, String> {
     ensure_android()?;
-    dispatch_control(&app, "start")?;
+    let _: serde_json::Value =
+        crate::mobile_services::call(&app, "startOverlay", serde_json::json!({})).await?;
     Ok(OverlayAck { started: true })
 }
 
 #[tauri::command]
-pub fn stop_floating_overlay(app: AppHandle) -> Result<(), String> {
+pub async fn stop_floating_overlay(app: AppHandle) -> Result<(), String> {
     ensure_android()?;
-    dispatch_control(&app, "stop")
+    let _: serde_json::Value =
+        crate::mobile_services::call(&app, "stopOverlay", serde_json::json!({})).await?;
+    Ok(())
 }
 
 /// 预取待复习卡：与 db/words.ts 的 listDueWords 等价。
@@ -268,6 +200,7 @@ pub fn stop_floating_overlay(app: AppHandle) -> Result<(), String> {
 pub async fn prefetch_overlay_batch(
     app: AppHandle,
     limit: Option<usize>,
+    user_id: Option<String>,
 ) -> Result<PrefetchResult, String> {
     ensure_android()?;
     let pool = open_db_pool(&app).await?;
@@ -275,8 +208,17 @@ pub async fn prefetch_overlay_batch(
     let book = current_book(&pool).await?;
     let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 500) as i64;
 
-    let rows: Vec<OverlayCard> = if let Some(user_id) = current_user_id(&app) {
-        sqlx::query_as::<_, (String, String, Option<String>, Option<String>, Option<String>)>(
+    let rows: Vec<OverlayCard> = if let Some(user_id) = user_id.filter(|v| !v.is_empty()) {
+        sqlx::query_as::<
+            _,
+            (
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ),
+        >(
             "SELECT w.id, w.word, w.phonetic, w.definition, w.example
              FROM english_study_words w
              LEFT JOIN english_study_user_word_state s
@@ -294,7 +236,16 @@ pub async fn prefetch_overlay_batch(
         .await
         .map_err(|e| format!("查询待复习词失败: {e}"))?
     } else {
-        sqlx::query_as::<_, (String, String, Option<String>, Option<String>, Option<String>)>(
+        sqlx::query_as::<
+            _,
+            (
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ),
+        >(
             "SELECT id, word, phonetic, definition, example
              FROM english_study_words
              WHERE book_tag = ?
@@ -308,13 +259,15 @@ pub async fn prefetch_overlay_batch(
         .map_err(|e| format!("查询本地词库失败: {e}"))?
     }
     .into_iter()
-    .map(|(word_id, word, phonetic, definition, example)| OverlayCard {
-        word_id,
-        word,
-        phonetic,
-        definition: definition.unwrap_or_default(),
-        example,
-    })
+    .map(
+        |(word_id, word, phonetic, definition, example)| OverlayCard {
+            word_id,
+            word,
+            phonetic,
+            definition: definition.unwrap_or_default(),
+            example,
+        },
+    )
     .collect();
 
     let count = rows.len();
@@ -356,7 +309,10 @@ fn append_event_lines(path: &Path, lines: &[String]) -> Result<(), String> {
 /// Kotlin 侧用 appendText（每次打开追加），处理期间的新评分会写到新建的
 /// review_events.jsonl，与快照物理隔离，避免「读全文→覆盖」窗口期丢事件。
 #[tauri::command]
-pub async fn drain_overlay_events(app: AppHandle) -> Result<DrainResult, String> {
+pub async fn drain_overlay_events(
+    app: AppHandle,
+    user_id: Option<String>,
+) -> Result<DrainResult, String> {
     ensure_android()?;
     // 先把上一轮没并回去的快照捞回来，再隔离新文件：顺序反了会把旧事件排到新事件之后
     if let Ok(count) = recover_processing_snapshots(&app) {
@@ -381,7 +337,10 @@ pub async fn drain_overlay_events(app: AppHandle) -> Result<DrainResult, String>
     }
 
     let content = fs::read_to_string(&snapshot).unwrap_or_default();
-    let lines: Vec<&str> = content.lines().filter(|line| !line.trim().is_empty()).collect();
+    let lines: Vec<&str> = content
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
 
     // 把 DB 处理包成内部结果，保证任何错误路径都把快照行回写，绝不丢事件。
     let outcome: Result<(usize, usize, Vec<String>), String> = async {
@@ -411,10 +370,11 @@ pub async fn drain_overlay_events(app: AppHandle) -> Result<DrainResult, String>
             let result = sqlx::query(
                 "INSERT INTO english_study_review_events
                    (event_id, user_id, word_id, grade, reviewed_at, device_id, synced)
-                 VALUES (?, NULL, ?, ?, ?, ?, 0)
+                 VALUES (?, ?, ?, ?, ?, ?, 0)
                  ON CONFLICT(event_id) DO NOTHING",
             )
             .bind(event.event_id)
+            .bind(user_id.as_deref())
             .bind(event.word_id)
             .bind(i64::from(event.grade))
             .bind(event.reviewed_at)

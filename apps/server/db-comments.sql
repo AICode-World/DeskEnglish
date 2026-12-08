@@ -13,6 +13,7 @@ COMMENT ON COLUMN english_study_users.password_hash IS '密码哈希值（argon2
 COMMENT ON COLUMN english_study_users.email_verified IS '邮箱是否已验证';
 COMMENT ON COLUMN english_study_users.phone_verified IS '手机号是否已验证';
 COMMENT ON COLUMN english_study_users.status IS '账号状态：active 正常 / disabled 禁用';
+COMMENT ON COLUMN english_study_users.token_version IS '会话版本，密码重置或全端注销时递增';
 COMMENT ON COLUMN english_study_users.created_at IS '账号创建时间';
 COMMENT ON COLUMN english_study_users.updated_at IS '账号信息最后更新时间';
 
@@ -35,6 +36,23 @@ COMMENT ON COLUMN english_study_devices.user_id IS '所属用户标识';
 COMMENT ON COLUMN english_study_devices.platform IS '平台类型：windows/android/macos/ios';
 COMMENT ON COLUMN english_study_devices.last_seen_at IS '设备最后活跃时间';
 COMMENT ON COLUMN english_study_devices.created_at IS '设备首次登记时间';
+
+-- ============ 登录会话表 ============
+COMMENT ON TABLE english_study_auth_sessions IS '登录会话表：Refresh Token 哈希、轮换与吊销';
+COMMENT ON COLUMN english_study_auth_sessions.id IS '会话标识，写入 JWT sid';
+COMMENT ON COLUMN english_study_auth_sessions.user_id IS '所属用户标识';
+COMMENT ON COLUMN english_study_auth_sessions.device_id IS '所属设备标识';
+COMMENT ON COLUMN english_study_auth_sessions.refresh_hash IS '当前 Refresh Token 的 SHA-256';
+COMMENT ON COLUMN english_study_auth_sessions.expires_at IS '会话过期时间';
+COMMENT ON COLUMN english_study_auth_sessions.revoked_at IS '会话吊销时间，空表示有效';
+COMMENT ON COLUMN english_study_auth_sessions.created_at IS '会话创建时间';
+COMMENT ON COLUMN english_study_auth_sessions.last_used_at IS '最近刷新时间';
+
+-- ============ 认证限流表 ============
+COMMENT ON TABLE english_study_auth_rate_limits IS '认证与反馈接口的数据库固定窗口限流桶';
+COMMENT ON COLUMN english_study_auth_rate_limits.key IS '限流键，如 login:目标账号';
+COMMENT ON COLUMN english_study_auth_rate_limits.window_started_at IS '当前窗口开始时间';
+COMMENT ON COLUMN english_study_auth_rate_limits.attempts IS '当前窗口尝试次数';
 
 -- ============ 复习事件表 ============
 COMMENT ON TABLE english_study_review_events IS '复习事件表：追加式，全局唯一 event_id 保证幂等';

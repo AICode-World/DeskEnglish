@@ -33,7 +33,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -51,12 +51,14 @@ jobs:
   verify:
     name: Verify (wordbanks + typecheck)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       # 手动 bump 时为新 tag（如 v0.2.0）；其余触发方式为空
       tag: ${{ steps.bump.outputs.tag }}
       version: ${{ steps.bump.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # 需要完整历史才能 rebase + 推 tag
           fetch-depth: 0
@@ -76,14 +78,14 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           cache: pnpm
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
@@ -104,6 +106,9 @@ jobs:
 
       - name: 校验升级不丢数据
         run: python scripts/test_upgrade.py
+
+      - name: 校验 Android 注入
+        run: python scripts/test_android_inject.py
 
       - name: 单元测试
         run: pnpm -r --if-present test
@@ -203,6 +208,8 @@ jobs:
     needs: verify
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -211,33 +218,73 @@ jobs:
             target: x86_64-pc-windows-msvc
             args: ''
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # 手动 bump 时按新 tag 构建；tag push / 普通手动构建走触发引用
           ref: ${{ needs.verify.outputs.tag || github.ref }}
 
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           cache: pnpm
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
 
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           # 不同 job 用不同 key，避免互相覆盖
           key: windows-${{ matrix.target }}
 
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
+
+      - name: 导入 Windows 代码签名证书
+        shell: pwsh
+        env:
+          PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          CERT_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PFX_BASE64) -or
+              [string]::IsNullOrWhiteSpace($env:PFX_PASSWORD) -or
+              [string]::IsNullOrWhiteSpace($env:CERT_THUMBPRINT)) {
+            Write-Error "生产发布必须配置 WINDOWS_CERTIFICATE_BASE64 / PASSWORD / THUMBPRINT"
+            exit 1
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "deskenglish-signing.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+          $secure = ConvertTo-SecureString $env:PFX_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate `
+            -FilePath $pfx `
+            -CertStoreLocation Cert:\CurrentUser\My `
+            -Password $secure
+          if ($cert.Thumbprint -ne $env:CERT_THUMBPRINT.ToUpperInvariant()) {
+            Write-Error "导入证书指纹与 WINDOWS_CERTIFICATE_THUMBPRINT 不一致"
+            exit 1
+          }
+          $configJson = @{
+            bundle = @{
+              windows = @{
+                certificateThumbprint = $cert.Thumbprint
+                digestAlgorithm = "sha256"
+                timestampUrl = "http://timestamp.digicert.com"
+              }
+            }
+          } | ConvertTo-Json -Depth 6
+          [IO.File]::WriteAllText(
+            (Join-Path $env:GITHUB_WORKSPACE "apps/desktop/tauri.windows.signing.conf.json"),
+            $configJson + [Environment]::NewLine,
+            [Text.UTF8Encoding]::new($false)
+          )
+          Remove-Item -LiteralPath $pfx -Force
 
       # 词库已入库，checkout 后即可编译（db_seed.rs 的 include_bytes! 直接读取）
       - name: 校验词库
@@ -270,7 +317,11 @@ jobs:
           }
 
       - name: 构建 Tauri 应用
-        run: pnpm --filter @desk-english/desktop tauri build --target ${{ matrix.target }} ${{ matrix.args }}
+        run: >-
+          pnpm --filter @desk-english/desktop tauri build
+          --target ${{ matrix.target }}
+          --config tauri.windows.signing.conf.json
+          ${{ matrix.args }}
         env:
           # 安装版内置的正式服务端地址（仓库 Variables 可覆盖，未设置时用默认域名）
           VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://deskenglish.com' }}
@@ -325,7 +376,35 @@ jobs:
             exit 1
           }
 
-      - uses: actions/upload-artifact@v7
+          $installers = @($files | Where-Object {
+            $_.Extension -eq '.exe' -and $_.Name -notlike '*__uninstaller*' -or
+            $_.Extension -eq '.msi'
+          })
+          if ($installers.Count -eq 0) {
+            Write-Error "未找到需要 Authenticode 验证的 EXE/MSI"
+            exit 1
+          }
+          $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+          if (-not $signtool) {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `
+              -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $signtool) {
+            Write-Error "找不到 signtool.exe，无法验证 Authenticode"
+            exit 1
+          }
+          foreach ($installer in $installers) {
+            & $signtool verify /pa /v $installer.FullName
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Authenticode 验证失败: $($installer.FullName)"
+              exit 1
+            }
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-windows-${{ matrix.arch }}
           path: artifacts/windows-${{ matrix.arch }}/*
@@ -339,28 +418,32 @@ jobs:
     needs: verify
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.verify.outputs.tag || github.ref }}
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+          # 真机市场基本只有 ARM。x86_64 / i686 主要服务于模拟器，
+          # 为它们一起打万能 APK 会重复携带多份 Rust 库和词库。
+          targets: aarch64-linux-android,armv7-linux-androideabi
 
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           key: android
 
@@ -479,31 +562,66 @@ jobs:
           python scripts/inject_android_signing.py "$ANDROID_DIR/app/build.gradle.kts"
 
       - name: 构建 APK
-        run: pnpm --filter @desk-english/desktop tauri android build --apk
+        env:
+          VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://deskenglish.com' }}
+        run: >-
+          pnpm --filter @desk-english/desktop tauri android build
+          --target aarch64 armv7
+          --split-per-abi
+          --apk
 
-      - name: 验证 APK 签名
+      - name: 验证 APK 签名与体积
+        env:
+          EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
         run: |
           set -euo pipefail
-          APK=$(find apps/desktop/src-tauri/gen/android -name "*.apk" -type f | head -1)
-          if [ -z "$APK" ]; then echo "::error title=未找到 APK::" >&2; exit 1; fi
-          echo "验证签名: $APK"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --min-sdk-version 24 "$APK"
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$APK"
+          if [ -z "${EXPECTED_CERT_SHA256:-}" ]; then
+            echo "::error title=Android 证书指纹缺失::请配置 ANDROID_CERT_SHA256"
+            exit 1
+          fi
+          expected=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')
+          mapfile -t APKS < <(find apps/desktop/src-tauri/gen/android -name "*.apk" -type f | sort)
+          if [ "${#APKS[@]}" -eq 0 ]; then echo "::error title=未找到 APK::" >&2; exit 1; fi
+          for APK in "${APKS[@]}"; do
+            size_mb=$(( $(stat -c%s "$APK") / 1024 / 1024 ))
+            echo "验证签名: $APK（${size_mb} MB）"
+            if [ "$size_mb" -gt 80 ]; then
+              echo "::error title=APK 体积超预算::${APK} 为 ${size_mb} MB，超过 80 MB；请确认发布的是分 ABI APK。"
+              exit 1
+            fi
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --min-sdk-version 24 "$APK"
+            cert_output=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK")
+            echo "$cert_output"
+            actual=$(printf '%s\n' "$cert_output" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')
+            if [ "$actual" != "$expected" ]; then
+              echo "::error title=Android 签名指纹不匹配::期望 $expected，实际 $actual"
+              exit 1
+            fi
+          done
 
       - name: 整理产物
         run: |
           set -euo pipefail
           mkdir -p artifacts/android
-          # tauri android build 的 APK 在 gen/android 下，路径随构建类型变化，用 find 兜底
-          found=$(find apps/desktop/src-tauri/gen/android -name "*.apk" -type f | wc -l)
-          if [ "$found" -eq 0 ]; then
-            echo "未找到任何 APK，构建可能失败" >&2
+          VERSION=$(node -p "require('./package.json').version")
+          found=0
+          while IFS= read -r APK; do
+            case "$APK" in
+              *arm64*) ABI="arm64-v8a" ;;
+              *armeabi-v7a*) ABI="armeabi-v7a" ;;
+              *) echo "::error title=无法识别 APK 架构::$APK" >&2; exit 1 ;;
+            esac
+            TARGET="artifacts/android/DeskEnglish_${VERSION}_android_${ABI}.apk"
+            cp "$APK" "$TARGET"
+            found=$((found + 1))
+          done < <(find apps/desktop/src-tauri/gen/android -name "*.apk" -type f | sort)
+          if [ "$found" -ne 2 ]; then
+            echo "::error title=APK 数量异常::预期 arm64-v8a 与 armeabi-v7a 各一个，实际 ${found} 个" >&2
             exit 1
           fi
-          find apps/desktop/src-tauri/gen/android -name "*.apk" -type f -exec cp {} artifacts/android/ \;
           ls -la artifacts/android
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-android
           path: artifacts/android/*
@@ -520,8 +638,10 @@ jobs:
       (github.event_name == 'push' && github.ref_type == 'tag') ||
       (github.event_name == 'workflow_dispatch' && inputs.bump != 'none')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           ref: ${{ needs.verify.outputs.tag || github.ref }}
           fetch-depth: 0
@@ -529,7 +649,7 @@ jobs:
           # 生成分类更新日志需要「上一个 tag」，这里显式开启。
           fetch-tags: true
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           merge-multiple: false
@@ -676,7 +796,7 @@ jobs:
           "
 
       - name: 创建/更新 Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@79ade1b0108a09296cab4edce196ffe93c37fbdc # v3
         with:
           tag_name: ${{ needs.verify.outputs.tag || github.ref_name }}
           name: 桌面词点 v${{ steps.meta.outputs.version }}

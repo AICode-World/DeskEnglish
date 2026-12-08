@@ -33,6 +33,8 @@ export const users = pgTable(
     phoneVerified: boolean('phone_verified').default(false).notNull(),
     /** 账号状态：active 正常 / disabled 禁用 */
     status: text('status').default('active').notNull(),
+    /** 会话版本：注销全部设备或重置密码时递增，使旧 token 立即失效 */
+    tokenVersion: integer('token_version').default(0).notNull(),
     /** 账号创建时间 */
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     /** 账号信息最后更新时间 */
@@ -86,6 +88,37 @@ export const devices = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [index('idx_study_devices_user').on(t.userId)],
+);
+
+/** 登录会话：每台设备一条，Refresh Token 只以哈希保存并支持轮换/注销 */
+export const authSessions = pgTable(
+  'english_study_auth_sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    deviceId: text('device_id').notNull(),
+    refreshHash: text('refresh_hash').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('uq_study_session_id').on(t.id),
+    index('idx_study_sessions_user').on(t.userId),
+    index('idx_study_sessions_expiry').on(t.expiresAt),
+  ],
+);
+
+/** 认证限流桶：数据库持久化，多实例部署时同样生效 */
+export const authRateLimits = pgTable(
+  'english_study_auth_rate_limits',
+  {
+    key: text('key').primaryKey(),
+    windowStartedAt: timestamp('window_started_at', { withTimezone: true }).notNull(),
+    attempts: integer('attempts').default(0).notNull(),
+  },
+  (t) => [index('idx_study_auth_rate_window').on(t.windowStartedAt)],
 );
 
 /** 复习事件表：追加式，全局唯一 event_id 保证幂等 */
@@ -211,3 +244,4 @@ export type UserWordState = typeof userWordState.$inferSelect;
 export type Setting = typeof settings.$inferSelect;
 export type Feedback = typeof feedbacks.$inferSelect;
 export type NewFeedback = typeof feedbacks.$inferInsert;
+export type AuthSession = typeof authSessions.$inferSelect;

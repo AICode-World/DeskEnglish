@@ -71,8 +71,10 @@ export const getSeedVersion = (): Promise<number> => words.getSeedVersion();
 export const addReviewEvent = (event: SyncEventInput, userId: string | null): Promise<void> =>
   reviews.addReviewEvent(event, userId);
 
-export const listUnsyncedEvents = (): Promise<Array<SyncEventInput & { user_id: string | null }>> =>
-  reviews.listUnsyncedEvents();
+export const listUnsyncedEvents = (
+  userId: string | null
+): Promise<Array<SyncEventInput & { user_id: string | null }>> =>
+  reviews.listUnsyncedEvents(userId);
 
 export const markEventsSynced = (eventIds: string[]): Promise<void> =>
   reviews.markEventsSynced(eventIds);

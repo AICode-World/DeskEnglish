@@ -16,6 +16,7 @@ fn show_pet(app: &tauri::AppHandle) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+        crate::overlay::resume_hit_test_loop();
     }
 }
 
@@ -23,6 +24,7 @@ fn show_pet(app: &tauri::AppHandle) {
 fn toggle_pet(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("pet") {
         if w.is_visible().unwrap_or(false) {
+            crate::overlay::pause_hit_test_loop();
             let _ = w.hide();
         } else {
             show_pet(app);

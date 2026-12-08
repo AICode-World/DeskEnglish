@@ -94,18 +94,28 @@ export async function aiExplainDirect(
       signal: controller.signal,
     });
   } catch {
-    throw new AiError('network', '连不上模型服务，请检查网络或接口地址');
-  } finally {
     clearTimeout(timer);
+    if (controller.signal.aborted) {
+      throw new AiError('network', '模型服务响应超时，请稍后重试');
+    }
+    throw new AiError('network', '连不上模型服务，请检查网络或接口地址');
   }
 
-  if (!response.ok) throw mapStatusError(response.status);
+  if (!response.ok) {
+    clearTimeout(timer);
+    throw mapStatusError(response.status);
+  }
 
   let payload: unknown;
   try {
     payload = await response.json();
   } catch {
+    if (controller.signal.aborted) {
+      throw new AiError('network', '模型服务响应超时，请稍后重试');
+    }
     throw new AiError('unknown', '模型返回的内容无法解析');
+  } finally {
+    clearTimeout(timer);
   }
 
   const text = extractText(payload);

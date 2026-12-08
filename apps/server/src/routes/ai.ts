@@ -7,9 +7,7 @@ import { Hono } from 'hono';
 import type { AuthVariables } from '../middleware/auth';
 import { streamSSE } from 'hono/streaming';
 import { zValidator } from '@hono/zod-validator';
-import { and, eq, sql } from 'drizzle-orm';
-import { db } from '../db/index';
-import { aiUsage } from '@desk-english/shared/schema';
+import { client } from '../db/index';
 import { aiExplainSchema } from '@desk-english/shared/contracts';
 import { AI_SYSTEM_PROMPT, buildExplainPrompt } from '@desk-english/shared/ai-prompt';
 import { config } from '../config';
@@ -28,29 +26,29 @@ function today(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/** 限流检查：返回 { allowed, reason } */
-async function checkQuota(userId: string) {
-  const usage = await db
-    .select()
-    .from(aiUsage)
-    .where(and(eq(aiUsage.userId, userId), eq(aiUsage.usageDate, today())))
-    .limit(1);
-  const row = usage[0];
-  if (!row) return { allowed: true };
-  if (row.callCount >= DAILY_CALL_LIMIT) return { allowed: false, reason: '今日调用次数已用完' };
-  if (row.tokenCount >= DAILY_TOKEN_LIMIT) return { allowed: false, reason: '今日 token 配额已用完' };
-  return { allowed: true };
+/** 原子消耗调用配额，消除“先查后写”的并发绕过窗口。 */
+async function consumeQuota(userId: string): Promise<{ allowed: boolean; reason?: string }> {
+  const rows = await client<{ call_count: number; token_count: number }[]>`
+    INSERT INTO english_study_ai_usage (user_id, usage_date, call_count, token_count)
+    VALUES (${userId}, ${today()}, 1, 0)
+    ON CONFLICT (user_id, usage_date) DO UPDATE SET
+      call_count = english_study_ai_usage.call_count + 1
+    WHERE english_study_ai_usage.call_count < ${DAILY_CALL_LIMIT}
+      AND english_study_ai_usage.token_count < ${DAILY_TOKEN_LIMIT}
+    RETURNING call_count, token_count
+  `;
+  return rows.length > 0
+    ? { allowed: true }
+    : { allowed: false, reason: '今日 AI 配额已用完' };
 }
 
-/** 配额计数 +1（在发起请求前调用，防止并发绕过） */
-async function consumeQuota(userId: string) {
-  await db
-    .insert(aiUsage)
-    .values({ userId, usageDate: today(), callCount: 1, tokenCount: 0 })
-    .onConflictDoUpdate({
-      target: [aiUsage.userId, aiUsage.usageDate],
-      set: { callCount: sql`${aiUsage.callCount} + 1` },
-    });
+async function addTokenUsage(userId: string, tokens: number): Promise<void> {
+  if (tokens <= 0) return;
+  await client`
+    UPDATE english_study_ai_usage
+    SET token_count = token_count + ${tokens}
+    WHERE user_id = ${userId} AND usage_date = ${today()}
+  `;
 }
 
 /** POST /explain —— SSE 流式返回 AI 释义 */
@@ -59,20 +57,20 @@ aiRoutes.post('/explain', zValidator('json', aiExplainSchema), async (c) => {
   const apiKey = process.env.DEEPSEEK_API_KEY;
   if (!apiKey) return c.json({ error: 'AI_NOT_CONFIGURED', message: '服务端未配置 AI' }, 503);
 
-  const quota = await checkQuota(userId);
+  const quota = await consumeQuota(userId);
   if (!quota.allowed) {
     return c.json({ error: 'QUOTA_EXCEEDED', message: quota.reason ?? '配额已用完' }, 429);
   }
-  await consumeQuota(userId);
-
   const { word, context } = c.req.valid('json');
   // 与客户端直连通道共用同一份提示词，换通道不改变回答风格
   const prompt = buildExplainPrompt(word, context);
 
   return streamSSE(c, async (stream) => {
+    let tokenUsage = 0;
     try {
       const upstream = await fetch(`${DEEPSEEK_BASE}/chat/completions`, {
         method: 'POST',
+        signal: AbortSignal.timeout(60_000),
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
@@ -80,6 +78,7 @@ aiRoutes.post('/explain', zValidator('json', aiExplainSchema), async (c) => {
         body: JSON.stringify({
           model: DEEPSEEK_MODEL,
           stream: true,
+          stream_options: { include_usage: true },
           messages: [
             { role: 'system', content: AI_SYSTEM_PROMPT },
             { role: 'user', content: prompt },
@@ -114,6 +113,9 @@ aiRoutes.post('/explain', zValidator('json', aiExplainSchema), async (c) => {
             const parsed = JSON.parse(data);
             const delta = parsed.choices?.[0]?.delta?.content;
             if (delta) await stream.writeSSE({ event: 'delta', data: JSON.stringify({ text: delta }) });
+            if (Number.isFinite(parsed.usage?.total_tokens)) {
+              tokenUsage = parsed.usage.total_tokens;
+            }
           } catch {
             // 忽略非 JSON 心跳行
           }
@@ -123,6 +125,10 @@ aiRoutes.post('/explain', zValidator('json', aiExplainSchema), async (c) => {
     } catch (err) {
       console.error('[ai] 代理失败:', err);
       await stream.writeSSE({ event: 'error', data: JSON.stringify({ message: 'AI 请求失败' }) });
+    } finally {
+      await addTokenUsage(userId, tokenUsage).catch((err) => {
+        console.error('[ai] 记录 token 用量失败:', err);
+      });
     }
   });
 });

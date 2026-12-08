@@ -21,9 +21,13 @@ import {
 import {
   hashPassword,
   verifyPassword,
-  issueTokens,
+  issueSessionTokens,
   verifyRefreshToken,
+  rotateSessionTokens,
+  revokeSession,
+  revokeAllSessions,
 } from '../services/auth';
+import { clearRateLimit, consumeRateLimit } from '../services/rate-limit';
 import { sendVerifyCode, verifyCode } from '../services/verify-code';
 
 export const authRoutes = new Hono();
@@ -35,6 +39,10 @@ const fail = (c: Context, status: ContentfulStatusCode, message: string, error =
 /** 验证码通道关闭时的统一回应：明确告诉客户端「别走这条路」，而不是含糊报错 */
 const codeDisabled = (c: Context) =>
   fail(c, 403, '验证码登录暂未开放，请使用密码登录', 'CODE_LOGIN_DISABLED');
+
+/** 固定 Argon2id 哈希：账号不存在时也执行一次校验，降低账号枚举的时序信号。 */
+const DUMMY_PASSWORD_HASH =
+  '$argon2id$v=19$m=65536,t=3,p=4$tfbtQexP8bJ9OxPT/qWXDw$kn7H+7Ex4uaEZEISoZ6eRSX1G+tuFRVdxsDG5YQ/lNQ';
 
 /** 根据标识（邮箱或手机号）查用户 */
 async function findUserBy(target: { email?: string; phone?: string }) {
@@ -53,13 +61,13 @@ async function upsertDevice(userId: string, deviceId: string, platform: string) 
     .values({ id: deviceId, userId, platform, lastSeenAt: new Date() })
     .onConflictDoUpdate({
       target: devices.id,
-      set: { lastSeenAt: new Date(), platform },
+      set: { userId, lastSeenAt: new Date(), platform },
     });
 }
 
 /** 构造认证响应 */
-function authResponse(user: any, deviceId: string): AuthResponse {
-  const tokens = issueTokens(user.id, deviceId);
+async function authResponse(user: any, deviceId: string): Promise<AuthResponse> {
+  const tokens = await issueSessionTokens(user.id, deviceId, user.tokenVersion);
   return {
     tokenType: 'Bearer',
     ...tokens,
@@ -87,6 +95,12 @@ authRoutes.post('/send-code', zValidator('json', sendCodeSchema), async (c) => {
 /** POST /api/auth/register —— 注册（标识 + 密码或验证码） */
 authRoutes.post('/register', zValidator('json', registerSchema), async (c) => {
   const body = c.req.valid('json');
+  const rateKey = `register:${body.email ?? body.phone}`;
+  const rate = await consumeRateLimit(rateKey, 5, 15 * 60);
+  if (!rate.allowed) {
+    c.header('Retry-After', String(rate.retryAfterSeconds));
+    return fail(c, 429, '注册尝试过于频繁，请稍后再试', 'RATE_LIMITED');
+  }
 
   // 通道关闭期间不接受验证码注册，避免客户端拿不到码却一直在校验失败
   if (body.code && !VERIFY_CODE_ENABLED) return codeDisabled(c);
@@ -120,7 +134,8 @@ authRoutes.post('/register', zValidator('json', registerSchema), async (c) => {
       .returning();
 
     await upsertDevice(userId, body.deviceId, body.platform);
-    return c.json(authResponse(inserted[0], body.deviceId), 201);
+    await clearRateLimit(rateKey).catch(() => {});
+    return c.json(await authResponse(inserted[0], body.deviceId), 201);
   } catch (err) {
     console.error('[register] 失败:', err);
     return fail(c, 500, '注册失败', 'INTERNAL_ERROR');
@@ -130,16 +145,25 @@ authRoutes.post('/register', zValidator('json', registerSchema), async (c) => {
 /** POST /api/auth/login —— 登录（邮箱/手机号 + 密码/验证码） */
 authRoutes.post('/login', zValidator('json', loginSchema), async (c) => {
   const body = c.req.valid('json');
+  const target = body.email ?? body.phone!;
+  const rateKey = `login:${target}`;
+  const rate = await consumeRateLimit(rateKey, 10, 15 * 60);
+  if (!rate.allowed) {
+    c.header('Retry-After', String(rate.retryAfterSeconds));
+    return fail(c, 429, '登录尝试过于频繁，请稍后再试', 'RATE_LIMITED');
+  }
   const user = await findUserBy(body);
   // 账号不存在与密码错误给同一响应，避免用登录接口枚举已注册的邮箱/手机号
-  if (!user) return fail(c, 401, '账号或密码不正确', 'INVALID_CREDENTIALS');
+  if (!user) {
+    if (body.password) await verifyPassword(DUMMY_PASSWORD_HASH, body.password);
+    return fail(c, 401, '账号或密码不正确', 'INVALID_CREDENTIALS');
+  }
   if (user.status !== 'active') return fail(c, 403, '账号已被禁用', 'ACCOUNT_DISABLED');
 
   if (body.code && !VERIFY_CODE_ENABLED) return codeDisabled(c);
 
   if (body.code) {
     // 验证码登录：账号不存在 register 流程会自动注册；这里账号已存在则校验 code
-    const target = body.email ?? body.phone!;
     const ok = await verifyCode(target, 'login', body.code);
     if (!ok) return fail(c, 400, '验证码错误或已过期', 'INVALID_CODE');
   } else if (body.password) {
@@ -150,7 +174,8 @@ authRoutes.post('/login', zValidator('json', loginSchema), async (c) => {
   }
 
   await upsertDevice(user.id, body.deviceId, body.platform);
-  return c.json(authResponse(user, body.deviceId));
+  await clearRateLimit(rateKey).catch(() => {});
+  return c.json(await authResponse(user, body.deviceId));
 });
 
 /** POST /api/auth/reset-password —— 通过验证码重置密码 */
@@ -166,10 +191,18 @@ authRoutes.post('/reset-password', zValidator('json', resetPasswordSchema), asyn
   const user = await findUserBy(isEmail ? { email: target } : { phone: target });
   if (!user) return fail(c, 404, '账号不存在', 'USER_NOT_FOUND');
 
-  await db
-    .update(users)
-    .set({ passwordHash: await hashPassword(newPassword), updatedAt: new Date() })
-    .where(eq(users.id, user.id));
+  const passwordHash = await hashPassword(newPassword);
+  await db.transaction(async (tx) => {
+    await tx
+      .update(users)
+      .set({
+        passwordHash,
+        tokenVersion: user.tokenVersion + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, user.id));
+  });
+  await revokeAllSessions(user.id);
   return c.json({ ok: true });
 });
 
@@ -178,12 +211,21 @@ authRoutes.post('/refresh', zValidator('json', refreshSchema), async (c) => {
   const { refreshToken } = c.req.valid('json');
   const payload = verifyRefreshToken(refreshToken);
   if (!payload) return fail(c, 401, 'refresh token 无效或已过期', 'INVALID_TOKEN');
-
-  const user = await db.select().from(users).where(eq(users.id, payload.uid)).limit(1);
-  if (user.length === 0 || user[0].status !== 'active') {
-    return fail(c, 401, '账号不可用', 'ACCOUNT_DISABLED');
+  const rate = await consumeRateLimit(`refresh:${payload.sid}`, 60, 60);
+  if (!rate.allowed) {
+    c.header('Retry-After', String(rate.retryAfterSeconds));
+    return fail(c, 429, '刷新过于频繁，请稍后再试', 'RATE_LIMITED');
   }
 
-  const tokens = issueTokens(payload.uid, payload.did);
+  const tokens = await rotateSessionTokens(payload, refreshToken);
+  if (!tokens) return fail(c, 401, '会话已失效，请重新登录', 'SESSION_REVOKED');
   return c.json({ tokenType: 'Bearer', ...tokens });
+});
+
+/** POST /api/auth/logout —— 仅注销 Refresh Token 对应的当前设备会话 */
+authRoutes.post('/logout', zValidator('json', refreshSchema), async (c) => {
+  const { refreshToken } = c.req.valid('json');
+  const payload = verifyRefreshToken(refreshToken);
+  if (payload) await revokeSession(payload.sid);
+  return c.json({ ok: true });
 });

@@ -6,8 +6,12 @@
 mod android_overlay_bridge;
 mod commands;
 mod db_seed;
+mod diagnostics;
+mod mobile_services;
 #[cfg(desktop)]
 mod overlay;
+mod secret_store;
+mod sync_store;
 mod tts;
 // 托盘与全局快捷键仅桌面端可用；移动端没有 tray-icon 概念，
 // 不加 cfg 会在 Android/iOS 构建时报 API 缺失。
@@ -24,20 +28,30 @@ use tauri::{Emitter, Manager};
 pub fn run() {
     // 移动端不会追加任何插件，此时无需 mut（避免 unused_mut 警告）
     #[cfg_attr(mobile, allow(unused_mut))]
-    let mut builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }));
+    let mut builder = builder
+        .plugin(mobile_services::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
         // AI 直连：用户自带密钥时由 Rust 层请求厂商接口，避免 webview 跨域拦截
         .plugin(tauri_plugin_http::init())
         // 外链：设置页里的「去申请密钥」需要在系统浏览器打开
-        .plugin(tauri_plugin_opener::init())
-        // 进程重启（更新后 relaunch 用）：两端都可用
-        .plugin(tauri_plugin_process::init());
+        .plugin(tauri_plugin_opener::init());
 
     // 自动更新仅桌面端有意义（移动端应用商店负责分发），
     // 且插件在移动端 target 上会引入不必要的依赖。
     #[cfg(desktop)]
     {
-        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+        builder = builder
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            // 更新完成后 relaunch；移动端没有这条更新链，不注册即可
+            .plugin(tauri_plugin_process::init());
     }
 
     builder
@@ -88,6 +102,7 @@ pub fn run() {
 fn build_invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         commands::ensure_wordbook,
+        diagnostics::append_client_diagnostic,
         commands::show_pet_window,
         commands::hide_pet_window,
         commands::uninstall_app,
@@ -99,6 +114,11 @@ fn build_invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync +
         commands::save_tokens,
         commands::load_tokens,
         commands::clear_tokens,
+        secret_store::save_ai_secret,
+        secret_store::load_ai_secret,
+        secret_store::clear_ai_secret,
+        sync_store::append_review_event,
+        sync_store::apply_sync_result,
         commands::set_pet_shape,
         android_overlay_bridge::overlay_permission_status,
         android_overlay_bridge::request_overlay_permission,
@@ -115,11 +135,17 @@ fn build_invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync +
 fn build_invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         commands::ensure_wordbook,
+        diagnostics::append_client_diagnostic,
         commands::uninstall_app,
         commands::speak_text,
         commands::save_tokens,
         commands::load_tokens,
         commands::clear_tokens,
+        secret_store::save_ai_secret,
+        secret_store::load_ai_secret,
+        secret_store::clear_ai_secret,
+        sync_store::append_review_event,
+        sync_store::apply_sync_result,
         android_overlay_bridge::overlay_permission_status,
         android_overlay_bridge::request_overlay_permission,
         android_overlay_bridge::start_floating_overlay,

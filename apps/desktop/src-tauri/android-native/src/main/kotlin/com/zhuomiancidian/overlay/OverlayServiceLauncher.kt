@@ -10,13 +10,12 @@ import android.util.Log
  *
  * 为什么启动这一步必须在 Kotlin 里做：Android 12 起，应用从后台直接调用
  * `Service.startForeground()` 会抛 `ForegroundServiceStartNotAllowedException`
- * （TimeLimitExceeded）。悬浮窗服务由文件指令触发，属于典型的后台启动，
- * 自己再调 startForeground 必崩。可行路径只有一条：由宿主 Activity（此时应用
- * 处于前台、有用户操作上下文）用 `startForegroundService()` 把服务拉起来，
+ * （TimeLimitExceeded）。后台直接启动悬浮窗属于典型的非法路径，
+ * 自己再调 startForeground 必崩。可行路径只有一条：由用户操作触发的 Tauri
+ * mobile plugin 在当前前台 Activity 中用 `startForegroundService()` 把服务拉起来，
  * 服务在 onCreate 里补通知后调用 startForeground 才是合法时机。
  *
- * 所以文件协议里的 start / stop 只是「请求」，真正拉起与停止服务由本类执行：
- * 宿主侧 Activity 读到 start 指令就调 [start]；停止同理。
+ * 所以插件命令只做请求，真正拉起与停止服务由本类执行。
  */
 object OverlayServiceLauncher {
     private const val TAG = "OverlayServiceLauncher"

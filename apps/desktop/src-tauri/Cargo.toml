@@ -16,9 +16,6 @@ tauri-build = { version = "2", features = [] }
 # tray-icon 是 cfg(desktop) 特性，桌面端启用；移动端不编译托盘，也用不到
 tauri = { version = "2", features = ["image-png", "tray-icon"] }
 tauri-plugin-sql = { version = "2", features = ["sqlite"] }
-# 自动更新：检查新版本并下载安装（仅桌面端）
-tauri-plugin-updater = "2"
-tauri-plugin-process = "2"
 # AI 直连：请求从 Rust 层发出，绕开 webview 的跨域限制
 tauri-plugin-http = "2"
 # 打开厂商官网 / 取密钥页面
@@ -48,6 +45,13 @@ keyring = { version = "3", default-features = false, features = ["apple-native"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["linux-native"] }
+
+# 自动更新与进程重启只用于桌面端。原先把它们放在通用依赖里，
+# 会让 Android 也链接整套 updater / HTTP 栈，白白增大每种 ABI 的安装包。
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+tauri-plugin-single-instance = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

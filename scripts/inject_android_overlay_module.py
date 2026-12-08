@@ -130,6 +130,38 @@ def inject_gradle_properties(text: str) -> tuple[str, list[str]]:
     return result, changed
 
 
+def inject_manifest_security(android_dir: Path) -> list[str]:
+    """禁止系统云备份与设备迁移复制 Token / AI Key 数据库。"""
+    manifest = android_dir / "app" / "src" / "main" / "AndroidManifest.xml"
+    text = manifest.read_text(encoding="utf-8")
+    if all(
+        token in text
+        for token in (
+            'android:allowBackup="false"',
+            'android:dataExtractionRules="@xml/data_extraction_rules"',
+            'android:networkSecurityConfig="@xml/network_security_config"',
+        )
+    ):
+        return ["AndroidManifest 安全属性已存在，跳过"]
+
+    if "<application" not in text:
+        raise SystemExit("AndroidManifest.xml 找不到 application 节点")
+    attrs = {
+        "android:allowBackup": "false",
+        "android:fullBackupContent": "false",
+        "android:dataExtractionRules": "@xml/data_extraction_rules",
+        "android:networkSecurityConfig": "@xml/network_security_config",
+    }
+    for name, value in attrs.items():
+        pattern = re.compile(rf"{re.escape(name)}\s*=\s*\"[^\"]*\"")
+        if pattern.search(text):
+            text = pattern.sub(f'{name}="{value}"', text, count=1)
+        else:
+            text = text.replace("<application", f'<application\n    {name}="{value}"', 1)
+    manifest.write_text(text, encoding="utf-8")
+    return ["AndroidManifest 已禁止云备份与设备迁移"]
+
+
 def inject_build(text: str) -> tuple[str, list[str]]:
     """app/build.gradle.kts：降 SDK 版本 + 链接 android-native。幂等。"""
     steps: list[str] = []
@@ -137,18 +169,18 @@ def inject_build(text: str) -> tuple[str, list[str]]:
     # 1. compileSdk：模板是 37，降到 CI 已安装的 36。
     #    Tauri 新版插件（tauri-android / tauri-plugin-opener）与 androidx.activity 1.10.1
     #    要求 compileSdk >= 36，降到 34 会在 checkUniversalReleaseAarMetadata 处失败。
-    #    targetSdk 保持 34：只影响运行时行为，与依赖的编译要求无关。
+    #    targetSdk 与 compileSdk 对齐到 36，满足当前 Android 平台行为要求。
     #    用捕获组保留原有空格写法，\b 防止 370 之类被误匹配。
     if "compileSdk" not in text or "targetSdk" not in text:
         raise SystemExit("app/build.gradle.kts 找不到 compileSdk/targetSdk，模板结构可能已变")
     text, n_compile = re.subn(r"(compileSdk\s*=\s*)37\b", r"\g<1>36", text)
-    text, n_target = re.subn(r"(targetSdk\s*=\s*)37\b", r"\g<1>34", text)
+    text, n_target = re.subn(r"(targetSdk\s*=\s*)3[47]\b", r"\g<1>36", text)
     if n_compile or n_target:
         steps.append(
-            f"compileSdk 37 -> 36（{n_compile} 处）；targetSdk 37 -> 34（{n_target} 处）"
+            f"compileSdk 37 -> 36（{n_compile} 处）；targetSdk -> 36（{n_target} 处）"
         )
     else:
-        steps.append("compileSdk 已是 36、targetSdk 已是 34，跳过")
+        steps.append("compileSdk 已是 36、targetSdk 已是 36，跳过")
 
     # 2. dependencies 锚点；与签名脚本的 android { / release 锚点不重叠。
     if DEPENDENCY_LINE in text:
@@ -186,9 +218,10 @@ def main() -> int:
     updated_properties, properties_steps = inject_gradle_properties(original_properties)
     if updated_properties != original_properties:
         properties.write_text(updated_properties, encoding="utf-8")
+    manifest_steps = inject_manifest_security(android_dir)
 
     print(f"已处理 {android_dir}（原生模块: {module_dir}）:")
-    for s in settings_steps + gradle_steps + properties_steps:
+    for s in settings_steps + gradle_steps + properties_steps + manifest_steps:
         print(f"  - {s}")
     return 0
 

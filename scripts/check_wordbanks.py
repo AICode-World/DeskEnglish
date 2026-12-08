@@ -109,6 +109,18 @@ def check_rust_includes(expected_files):
 def check_bundle_resources():
     cfg = json.load(open(TAURI_CONF, encoding="utf-8"))
     res = cfg.get("bundle", {}).get("resources") or []
+
+    # Android 的词库已由 db_seed.rs 用 include_bytes! 编进原生库。
+    # 平台配置显式覆盖为 []，避免同一批 .db 再作为 assets 打一遍。
+    android_conf = os.path.join(os.path.dirname(TAURI_CONF), "tauri.android.conf.json")
+    if os.path.exists(android_conf):
+        android_cfg = json.load(open(android_conf, encoding="utf-8"))
+        android_bundle = android_cfg.get("bundle") or {}
+        if "resources" in android_bundle:
+            res = android_bundle.get("resources") or []
+            notes.append("Android bundle.resources = {}（词库使用编译期内嵌）".format(res))
+            return
+
     notes.append("bundle.resources = {}".format(res))
 
     if "resources/*.db" in res:

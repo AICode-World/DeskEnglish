@@ -21,6 +21,8 @@ android {
     defaultConfig {
         // 与 tauri.android.conf.json 的 minSdkVersion = 24 保持一致。
         minSdk = 24
+        // Tauri 通过反射实例化 mobile plugin，混淆时必须保留入口类。
+        consumerProguardFiles("consumer-rules.pro")
         // 不要在这里写 targetSdk：com.android.library 没有该 DSL 属性
         // （AGP 8+ 且模块无 baseExtension，KTS 脚本编译期即报 Unresolved reference），
         // targetSdk 只由 app 模块决定；库模块的消费方也在 app 里。
@@ -41,4 +43,5 @@ kotlin {
 dependencies {
     // JSON 解析使用 Android 平台自带的 org.json，不引入第三方库：
     //   减少依赖面，避免与 app 模块的 Tauri / Kotlin 依赖版本冲突。
+    implementation(project(":tauri-android"))
 }
