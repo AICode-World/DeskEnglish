@@ -247,7 +247,6 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 导入 Windows 代码签名证书
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.bump != 'none')
         shell: pwsh
         env:
           PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
@@ -293,7 +292,6 @@ jobs:
 
       # 诊断签名密钥是否注入（只输出长度，绝不输出内容）
       - name: 检查签名密钥
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.bump != 'none')
         shell: pwsh
         env:
           KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -318,17 +316,7 @@ jobs:
             Write-Host "TAURI_SIGNING_PRIVATE_KEY_PASSWORD 已设置（长度 $($env:PWD.Length)）"
           }
 
-      - name: 构建 Tauri 应用（构建验证，不签名）
-        if: github.event_name == 'workflow_dispatch' && inputs.bump == 'none'
-        run: >-
-          pnpm --filter @desk-english/desktop tauri build
-          --target ${{ matrix.target }}
-          ${{ matrix.args }}
-        env:
-          VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://deskenglish.com' }}
-
-      - name: 构建 Tauri 应用（正式签名）
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.bump != 'none')
+      - name: 构建 Tauri 应用
         run: >-
           pnpm --filter @desk-english/desktop tauri build
           --target ${{ matrix.target }}
@@ -343,10 +331,7 @@ jobs:
 
       - name: 整理产物
         shell: pwsh
-        env:
-          RELEASE_MODE: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.bump != 'none') }}
         run: |
-          $releaseMode = $env:RELEASE_MODE -eq 'true'
           $out = "artifacts/windows-${{ matrix.arch }}"
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           $bundle = "apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
@@ -382,7 +367,7 @@ jobs:
           # 至少需要 1 个 .sig 才能支撑自动更新
           $sigs = @($files | Where-Object { $_.Name -like '*.sig' })
           Write-Host "签名文件数量: $($sigs.Count)"
-          if ($releaseMode -and $sigs.Count -eq 0) {
+          if ($sigs.Count -eq 0) {
             Write-Host "::error title=未找到签名文件::bundle 中应存在 <安装包>.sig。"
             Write-Host "上游「检查签名密钥」应已通过，若通过则说明 Tauri 未按预期产出签名。"
             Write-Host "bundle 实际内容："
@@ -391,36 +376,32 @@ jobs:
             exit 1
           }
 
-          if ($releaseMode) {
-            $installers = @($files | Where-Object {
-              $_.Extension -eq '.exe' -and $_.Name -notlike '*__uninstaller*' -or
-              $_.Extension -eq '.msi'
-            })
-            if ($installers.Count -eq 0) {
-              Write-Error "未找到需要 Authenticode 验证的 EXE/MSI"
+          $installers = @($files | Where-Object {
+            $_.Extension -eq '.exe' -and $_.Name -notlike '*__uninstaller*' -or
+            $_.Extension -eq '.msi'
+          })
+          if ($installers.Count -eq 0) {
+            Write-Error "未找到需要 Authenticode 验证的 EXE/MSI"
+            exit 1
+          }
+          $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+          if (-not $signtool) {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `
+              -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $signtool) {
+            Write-Error "找不到 signtool.exe，无法验证 Authenticode"
+            exit 1
+          }
+          foreach ($installer in $installers) {
+            & $signtool verify /pa /v $installer.FullName
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Authenticode 验证失败: $($installer.FullName)"
               exit 1
             }
-            $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
-            if (-not $signtool) {
-              $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" `
-                -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -match '\\x64\\' } |
-                Sort-Object FullName -Descending |
-                Select-Object -First 1 -ExpandProperty FullName
-            }
-            if (-not $signtool) {
-              Write-Error "找不到 signtool.exe，无法验证 Authenticode"
-              exit 1
-            }
-            foreach ($installer in $installers) {
-              & $signtool verify /pa /v $installer.FullName
-              if ($LASTEXITCODE -ne 0) {
-                Write-Error "Authenticode 验证失败: $($installer.FullName)"
-                exit 1
-              }
-            }
-          } else {
-            Write-Host "构建验证模式：跳过 Authenticode 和 updater 签名要求"
           }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -539,7 +520,6 @@ jobs:
       # gen/android 被 .gitignore 忽略，init 每次生成干净工程，
       # 所以签名配置必须在 init 之后、build 之前动态注入。
       - name: 配置 Android 正式签名
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.bump != 'none')
         env:
           KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -581,19 +561,7 @@ jobs:
           echo "storeType=pkcs12" >> "$ANDROID_DIR/keystore.properties"
           python scripts/inject_android_signing.py "$ANDROID_DIR/app/build.gradle.kts"
 
-      - name: 构建 APK（构建验证，调试签名）
-        if: github.event_name == 'workflow_dispatch' && inputs.bump == 'none'
-        env:
-          VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://deskenglish.com' }}
-        run: >-
-          pnpm --filter @desk-english/desktop tauri android build
-          --target aarch64 armv7
-          --split-per-abi
-          --apk
-          --debug
-
-      - name: 构建 APK（正式签名）
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.bump != 'none')
+      - name: 构建 APK
         env:
           VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://deskenglish.com' }}
         run: >-
@@ -605,15 +573,13 @@ jobs:
       - name: 验证 APK 签名与体积
         env:
           EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
-          RELEASE_MODE: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.bump != 'none') }}
         run: |
           set -euo pipefail
-          release_mode="${RELEASE_MODE:-false}"
-          if [ "$release_mode" = "true" ] && [ -z "${EXPECTED_CERT_SHA256:-}" ]; then
+          if [ -z "${EXPECTED_CERT_SHA256:-}" ]; then
             echo "::error title=Android 证书指纹缺失::请配置 ANDROID_CERT_SHA256"
             exit 1
           fi
-          expected=$(printf '%s' "${EXPECTED_CERT_SHA256:-}" | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')
+          expected=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')
           mapfile -t APKS < <(find apps/desktop/src-tauri/gen/android -name "*.apk" -type f | sort)
           if [ "${#APKS[@]}" -eq 0 ]; then echo "::error title=未找到 APK::" >&2; exit 1; fi
           for APK in "${APKS[@]}"; do
@@ -626,26 +592,18 @@ jobs:
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --min-sdk-version 24 "$APK"
             cert_output=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK")
             echo "$cert_output"
-            if [ "$release_mode" = "true" ]; then
-              actual=$(printf '%s\n' "$cert_output" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')
-              if [ "$actual" != "$expected" ]; then
-                echo "::error title=Android 签名指纹不匹配::期望 $expected，实际 $actual"
-                exit 1
-              fi
-            else
-              echo "构建验证模式：APK 使用调试证书，跳过正式证书指纹校验"
+            actual=$(printf '%s\n' "$cert_output" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')
+            if [ "$actual" != "$expected" ]; then
+              echo "::error title=Android 签名指纹不匹配::期望 $expected，实际 $actual"
+              exit 1
             fi
           done
 
       - name: 整理产物
-        env:
-          RELEASE_MODE: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.bump != 'none') }}
         run: |
           set -euo pipefail
           mkdir -p artifacts/android
           VERSION=$(node -p "require('./package.json').version")
-          suffix=""
-          if [ "${RELEASE_MODE:-false}" != "true" ]; then suffix="_debug"; fi
           found=0
           while IFS= read -r APK; do
             case "$APK" in
@@ -653,7 +611,7 @@ jobs:
               *armeabi-v7a*) ABI="armeabi-v7a" ;;
               *) echo "::error title=无法识别 APK 架构::$APK" >&2; exit 1 ;;
             esac
-            TARGET="artifacts/android/DeskEnglish_${VERSION}_android_${ABI}${suffix}.apk"
+            TARGET="artifacts/android/DeskEnglish_${VERSION}_android_${ABI}.apk"
             cp "$APK" "$TARGET"
             found=$((found + 1))
           done < <(find apps/desktop/src-tauri/gen/android -name "*.apk" -type f | sort)
