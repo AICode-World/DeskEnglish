@@ -1,6 +1,6 @@
 {
   "name": "desk-english",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "private": true,
   "description": "桌面常驻背单词应用 - Tauri 2 + Vue 3 + Rust + Hono + PostgreSQL",
   "packageManager": "pnpm@10.34.9",
