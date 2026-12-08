@@ -454,7 +454,7 @@ jobs:
           # 快速失败：立刻验证密钥库能否被该密码打开。
           # 不验证的话要等 Rust + Gradle 全部编完（约 8 分钟），
           # 才在 packageUniversalRelease 报「keystore password was incorrect」。
-          if ! keytool -list -keystore "$RUNNER_TEMP/upload-keystore.jks" \
+          if ! keytool -list -storetype pkcs12 -keystore "$RUNNER_TEMP/upload-keystore.jks" \
                -storepass "$KEY_PASSWORD" >/dev/null 2>&1; then
             echo "::error title=Android 密钥库密码不匹配::keytool 无法用 ANDROID_KEY_PASSWORD 打开 keystore。"
             echo "请核对 Secrets：1) ANDROID_KEY_BASE64 必须由 [Convert]::ToBase64String 生成（certutil -encode 带页眉会解坏）"
@@ -462,11 +462,11 @@ jobs:
             echo "3) 本地用 keytool -list -keystore upload-keystore.jks 手动输入密码验证"
             exit 1
           fi
-          if ! keytool -list -keystore "$RUNNER_TEMP/upload-keystore.jks" \
+          if ! keytool -list -storetype pkcs12 -keystore "$RUNNER_TEMP/upload-keystore.jks" \
                -storepass "$KEY_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
             echo "::error title=Android 密钥别名不存在::ANDROID_KEY_ALIAS=$KEY_ALIAS 在该密钥库中找不到，请核对别名（区分大小写）"
             echo "该密钥库包含的别名："
-            keytool -list -keystore "$RUNNER_TEMP/upload-keystore.jks" -storepass "$KEY_PASSWORD" | sed -n '2,$p'
+            keytool -list -storetype pkcs12 -keystore "$RUNNER_TEMP/upload-keystore.jks" -storepass "$KEY_PASSWORD" | sed -n '2,$p'
             exit 1
           fi
           echo "密钥库验证通过（别名: $KEY_ALIAS）"
@@ -474,6 +474,8 @@ jobs:
           echo "keyAlias=$KEY_ALIAS" > "$ANDROID_DIR/keystore.properties"
           echo "password=$KEY_PASSWORD" >> "$ANDROID_DIR/keystore.properties"
           echo "storeFile=$RUNNER_TEMP/upload-keystore.jks" >> "$ANDROID_DIR/keystore.properties"
+          # 密钥库内容为 PKCS12（扩展名虽为 .jks），显式声明类型避免 AGP 误判
+          echo "storeType=pkcs12" >> "$ANDROID_DIR/keystore.properties"
           python scripts/inject_android_signing.py "$ANDROID_DIR/app/build.gradle.kts"
 
       - name: 构建 APK

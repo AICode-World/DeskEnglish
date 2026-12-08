@@ -53,6 +53,9 @@ SIGNING_CONFIGS_BLOCK = '''    signingConfigs {
             keyPassword = keystoreProperties["password"] as String
             storeFile = file(keystoreProperties["storeFile"] as String)
             storePassword = keystoreProperties["password"] as String
+            // 密钥库内容可能是 PKCS12（即使文件名是 .jks）。显式指定类型，
+            // 否则 AGP 按扩展名当 JKS 读，会误报「密码不正确」。
+            storeType = (keystoreProperties["storeType"] as String?) ?: "pkcs12"
         }
     }
 '''
