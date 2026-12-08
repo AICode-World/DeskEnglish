@@ -27,6 +27,11 @@ on:
           - patch
           - minor
           - major
+      unsigned:
+        description: '缺少 Windows 代码签名证书时的内部测试构建（跳过 Authenticode，发布 prerelease 且不产出 latest.json）'
+        required: true
+        default: false
+        type: boolean
 
 concurrency:
   group: release-${{ github.ref }}
@@ -43,6 +48,10 @@ env:
   # 脚本内部已有 console_utf8 兜底，这里再加一层进程级保险。
   PYTHONIOENCODING: utf-8
   PYTHONUTF8: '1'
+  # 临时开关：没有 Windows Code Signing 证书时用 workflow_dispatch 的 unsigned 选中：
+  # 跳过证书导入与 Authenticode 验证，仍然发布 Release（标记为 prerelease），
+  # 但不生成 latest.json，避免正式用户被自动更新推到未签名包。
+  UNSIGNED: ${{ inputs.unsigned && github.event_name == 'workflow_dispatch' }}
 
 jobs:
   # ───────────────────────────────────────────────
@@ -247,6 +256,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 导入 Windows 代码签名证书
+        if: env.UNSIGNED != 'true'
         shell: pwsh
         env:
           PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
@@ -291,6 +301,8 @@ jobs:
         run: python scripts/check_wordbanks.py
 
       # 诊断签名密钥是否注入（只输出长度，绝不输出内容）
+      # 注意：unsigned 也要保留这一步——Tauri 的 minisign 更新签名与 Authenticode 无关，
+      # 少了它就不会产出 .sig，release job 会因「缺少签名文件」直接失败。
       - name: 检查签名密钥
         shell: pwsh
         env:
@@ -395,6 +407,16 @@ jobs:
           if (-not $signtool) {
             Write-Error "找不到 signtool.exe，无法验证 Authenticode"
             exit 1
+          }
+          # unsigned 构建跳过 Authenticode（无证书必然校验失败），但 minisign 的 .sig 仍必须存在
+          if ($env:UNSIGNED -eq "true") {
+            Write-Host "::warning title=未进行 Authenticode 签名::本次为 unsigned 内部测试构建，安装包不会被 SmartScreen 信任"
+            foreach ($installer in $installers) {
+              Write-Host "跳过 Authenticode 验证: $($installer.FullName)（$([math]::Round($installer.Length/1MB,1)) MB）"
+            }
+            $signed = @($files | Where-Object { $_.Name -like '*.sig' })
+            Write-Host "更新签名文件数量: $($signed.Count)"
+            exit 0
           }
           foreach ($installer in $installers) {
             & $signtool verify /pa /v $installer.FullName
@@ -693,6 +715,9 @@ jobs:
           echo "tag=${TAG}" >> $GITHUB_OUTPUT
           if [[ "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
             echo "prerelease=true" >> $GITHUB_OUTPUT
+          elif [ "$UNSIGNED" = "true" ]; then
+            # unsigned 构建只给内部测试：标记为预发布，避免成为 /releases/latest
+            echo "prerelease=true" >> $GITHUB_OUTPUT
           else
             echo "prerelease=false" >> $GITHUB_OUTPUT
           fi
@@ -720,6 +745,7 @@ jobs:
       # 因此 platforms.windows-x86_64.url 指向 setup.exe，signature 取其 .sig 内容。
       # NSIS 的 installMode 已在 tauri.conf.json 设为 passive，静默安装。
       - name: 生成 latest.json
+        if: env.UNSIGNED != 'true'
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
@@ -805,7 +831,7 @@ jobs:
           body_path: notes.md
           files: |
             release/*
-            latest.json
+            ${{ env.UNSIGNED == 'true' && '' || 'latest.json' }}
           draft: false
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true
@@ -816,6 +842,7 @@ jobs:
       # 以前靠「中文名百分号编码」拼 URL，GitHub 却会剥掉 asset name 里的中文，
       # 结果 Release 建好了、用户点「更新」却 404。这里直接实测一次。
       - name: 校验更新清单可下载
+        if: env.UNSIGNED != 'true'
         run: |
           set -euo pipefail
           URL=$(node -e 'process.stdout.write(require("./latest.json").platforms["windows-x86_64"].url)')
