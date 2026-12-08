@@ -449,6 +449,28 @@ jobs:
             exit 1
           fi
           base64 -d <<< "$KEY_BASE64" > "$RUNNER_TEMP/upload-keystore.jks"
+          ls -la "$RUNNER_TEMP/upload-keystore.jks"
+
+          # 快速失败：立刻验证密钥库能否被该密码打开。
+          # 不验证的话要等 Rust + Gradle 全部编完（约 8 分钟），
+          # 才在 packageUniversalRelease 报「keystore password was incorrect」。
+          if ! keytool -list -keystore "$RUNNER_TEMP/upload-keystore.jks" \
+               -storepass "$KEY_PASSWORD" >/dev/null 2>&1; then
+            echo "::error title=Android 密钥库密码不匹配::keytool 无法用 ANDROID_KEY_PASSWORD 打开 keystore。"
+            echo "请核对 Secrets：1) ANDROID_KEY_BASE64 必须由 [Convert]::ToBase64String 生成（certutil -encode 带页眉会解坏）"
+            echo "2) ANDROID_KEY_PASSWORD 与生成 jks 时的 -storepass 完全一致，且无首尾空格/换行"
+            echo "3) 本地用 keytool -list -keystore upload-keystore.jks 手动输入密码验证"
+            exit 1
+          fi
+          if ! keytool -list -keystore "$RUNNER_TEMP/upload-keystore.jks" \
+               -storepass "$KEY_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error title=Android 密钥别名不存在::ANDROID_KEY_ALIAS=$KEY_ALIAS 在该密钥库中找不到，请核对别名（区分大小写）"
+            echo "该密钥库包含的别名："
+            keytool -list -keystore "$RUNNER_TEMP/upload-keystore.jks" -storepass "$KEY_PASSWORD" | sed -n '2,$p'
+            exit 1
+          fi
+          echo "密钥库验证通过（别名: $KEY_ALIAS）"
+
           echo "keyAlias=$KEY_ALIAS" > "$ANDROID_DIR/keystore.properties"
           echo "password=$KEY_PASSWORD" >> "$ANDROID_DIR/keystore.properties"
           echo "storeFile=$RUNNER_TEMP/upload-keystore.jks" >> "$ANDROID_DIR/keystore.properties"
