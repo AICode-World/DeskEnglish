@@ -11,7 +11,7 @@ target/
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 # CI 动态生成，包含本机/发布证书指纹
-apps/desktop/tauri.windows.signing.conf.json
+apps/desktop/src-tauri/tauri.windows.signing.conf.json
 
 # Android Gradle 本地构建缓存（不入库，避免污染 git status）
 apps/desktop/src-tauri/android-native/.gradle/

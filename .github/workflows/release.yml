@@ -310,7 +310,7 @@ jobs:
             }
           } | ConvertTo-Json -Depth 6
           [IO.File]::WriteAllText(
-            (Join-Path $env:GITHUB_WORKSPACE "apps/desktop/tauri.windows.signing.conf.json"),
+            (Join-Path $env:GITHUB_WORKSPACE "apps/desktop/src-tauri/tauri.windows.signing.conf.json"),
             $configJson + [Environment]::NewLine,
             [Text.UTF8Encoding]::new($false)
           )
@@ -352,7 +352,7 @@ jobs:
         run: >-
           pnpm --filter @desk-english/desktop tauri build
           --target ${{ matrix.target }}
-          --config tauri.windows.signing.conf.json
+          --config src-tauri/tauri.windows.signing.conf.json
           ${{ matrix.args }}
         env:
           # 安装版内置的正式服务端地址（仓库 Variables 可覆盖，未设置时用默认域名）

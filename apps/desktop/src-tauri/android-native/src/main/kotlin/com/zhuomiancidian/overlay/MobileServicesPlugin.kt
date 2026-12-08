@@ -7,7 +7,6 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import androidx.core.app.ActivityCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
@@ -87,7 +86,7 @@ class MobileServicesPlugin(private val activity: Activity) : Plugin(activity) {
                 "写入安全存储失败"
             }
             JSObject().put("ok", true)
-        }.onSuccess { invoke.resolve(it) }.onFailure { invoke.reject(it.message, it) }
+        }.onSuccess { invoke.resolve(it) }.onFailure { invoke.reject(it.message) }
     }
 
     @Command
@@ -97,7 +96,7 @@ class MobileServicesPlugin(private val activity: Activity) : Plugin(activity) {
             require(validName(name)) { "不支持的敏感信息命名空间" }
             val value = prefs.getString(name, null)?.let(::decrypt)
             JSObject().put("value", value)
-        }.onSuccess { invoke.resolve(it) }.onFailure { invoke.reject(it.message, it) }
+        }.onSuccess { invoke.resolve(it) }.onFailure { invoke.reject(it.message) }
     }
 
     @Command
@@ -107,7 +106,7 @@ class MobileServicesPlugin(private val activity: Activity) : Plugin(activity) {
             require(validName(name)) { "不支持的敏感信息命名空间" }
             check(prefs.edit().remove(name).commit()) { "清除安全存储失败" }
             JSObject().put("ok", true)
-        }.onSuccess { invoke.resolve(it) }.onFailure { invoke.reject(it.message, it) }
+        }.onSuccess { invoke.resolve(it) }.onFailure { invoke.reject(it.message) }
     }
 
     @Command
@@ -116,7 +115,7 @@ class MobileServicesPlugin(private val activity: Activity) : Plugin(activity) {
             JSObject()
                 .put("granted", OverlayPermission.canDrawOverlays(activity))
                 .put("running", OverlayEventBus.serviceRunning())
-        }.onSuccess { invoke.resolve(it) }.onFailure { invoke.reject(it.message, it) }
+        }.onSuccess { invoke.resolve(it) }.onFailure { invoke.reject(it.message) }
     }
 
     @Command
@@ -135,13 +134,10 @@ class MobileServicesPlugin(private val activity: Activity) : Plugin(activity) {
         }
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ActivityCompat.checkSelfPermission(
-                activity,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) != PackageManager.PERMISSION_GRANTED
+            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
         ) {
-            ActivityCompat.requestPermissions(
-                activity,
+            activity.requestPermissions(
                 arrayOf(Manifest.permission.POST_NOTIFICATIONS),
                 NOTIFICATION_PERMISSION_REQUEST
             )

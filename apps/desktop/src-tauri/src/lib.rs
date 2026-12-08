@@ -26,8 +26,6 @@ use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // 移动端不会追加任何插件，此时无需 mut（避免 unused_mut 警告）
-    #[cfg_attr(mobile, allow(unused_mut))]
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -36,7 +34,7 @@ pub fn run() {
             let _ = window.set_focus();
         }
     }));
-    let mut builder = builder
+    let builder = builder
         .plugin(mobile_services::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
         // AI 直连：用户自带密钥时由 Rust 层请求厂商接口，避免 webview 跨域拦截
@@ -44,15 +42,13 @@ pub fn run() {
         // 外链：设置页里的「去申请密钥」需要在系统浏览器打开
         .plugin(tauri_plugin_opener::init());
 
+    #[cfg(desktop)]
     // 自动更新仅桌面端有意义（移动端应用商店负责分发），
     // 且插件在移动端 target 上会引入不必要的依赖。
-    #[cfg(desktop)]
-    {
-        builder = builder
-            .plugin(tauri_plugin_updater::Builder::new().build())
-            // 更新完成后 relaunch；移动端没有这条更新链，不注册即可
-            .plugin(tauri_plugin_process::init());
-    }
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        // 更新完成后 relaunch；移动端没有这条更新链，不注册即可
+        .plugin(tauri_plugin_process::init());
 
     builder
         .invoke_handler(build_invoke_handler())
