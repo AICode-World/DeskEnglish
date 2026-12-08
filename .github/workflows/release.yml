@@ -28,7 +28,7 @@ on:
           - minor
           - major
       unsigned:
-        description: '缺少 Windows 代码签名证书时的内部测试构建（跳过 Authenticode，发布 prerelease 且不产出 latest.json）'
+        description: '缺少 Windows 代码签名证书时的内部测试构建（跳过 Authenticode，其余流程照常发布）'
         required: true
         default: false
         type: boolean
@@ -49,8 +49,9 @@ env:
   PYTHONIOENCODING: utf-8
   PYTHONUTF8: '1'
   # 临时开关：没有 Windows Code Signing 证书时用 workflow_dispatch 的 unsigned 选中：
-  # 跳过证书导入与 Authenticode 验证，仍然发布 Release（标记为 prerelease），
-  # 但不生成 latest.json，避免正式用户被自动更新推到未签名包。
+  # 跳过证书导入与 Authenticode 验证，其余流程（含 latest.json 自动更新清单）保持不变。
+  # 注意：unsigned 构建同样会发布为正式 Release 并更新 latest.json，
+  # 正在使用正式版的用户会被自动更新推送到未签名安装包，仅在没有外部正式用户时使用。
   UNSIGNED: ${{ inputs.unsigned && github.event_name == 'workflow_dispatch' }}
 
 jobs:
@@ -715,9 +716,6 @@ jobs:
           echo "tag=${TAG}" >> $GITHUB_OUTPUT
           if [[ "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
             echo "prerelease=true" >> $GITHUB_OUTPUT
-          elif [ "$UNSIGNED" = "true" ]; then
-            # unsigned 构建只给内部测试：标记为预发布，避免成为 /releases/latest
-            echo "prerelease=true" >> $GITHUB_OUTPUT
           else
             echo "prerelease=false" >> $GITHUB_OUTPUT
           fi
@@ -745,7 +743,6 @@ jobs:
       # 因此 platforms.windows-x86_64.url 指向 setup.exe，signature 取其 .sig 内容。
       # NSIS 的 installMode 已在 tauri.conf.json 设为 passive，静默安装。
       - name: 生成 latest.json
-        if: env.UNSIGNED != 'true'
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
@@ -831,7 +828,7 @@ jobs:
           body_path: notes.md
           files: |
             release/*
-            ${{ env.UNSIGNED == 'true' && '' || 'latest.json' }}
+            latest.json
           draft: false
           prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true
@@ -842,7 +839,6 @@ jobs:
       # 以前靠「中文名百分号编码」拼 URL，GitHub 却会剥掉 asset name 里的中文，
       # 结果 Release 建好了、用户点「更新」却 404。这里直接实测一次。
       - name: 校验更新清单可下载
-        if: env.UNSIGNED != 'true'
         run: |
           set -euo pipefail
           URL=$(node -e 'process.stdout.write(require("./latest.json").platforms["windows-x86_64"].url)')
