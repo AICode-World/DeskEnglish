@@ -348,7 +348,19 @@ jobs:
             Write-Host "TAURI_SIGNING_PRIVATE_KEY_PASSWORD 已设置（长度 $($env:PWD.Length)）"
           }
 
-      - name: 构建 Tauri 应用
+      - name: 构建 Tauri 应用（unsigned）
+        if: env.UNSIGNED == 'true'
+        run: >-
+          pnpm --filter @desk-english/desktop tauri build
+          --target ${{ matrix.target }}
+          ${{ matrix.args }}
+        env:
+          VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://deskenglish.com' }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: 构建 Tauri 应用（正式签名）
+        if: env.UNSIGNED != 'true'
         run: >-
           pnpm --filter @desk-english/desktop tauri build
           --target ${{ matrix.target }}
@@ -652,7 +664,7 @@ jobs:
           while IFS= read -r APK; do
             case "$APK" in
               *arm64*) ABI="arm64-v8a" ;;
-              *armeabi-v7a*) ABI="armeabi-v7a" ;;
+              *armeabi-v7a*|*/arm/*|*app-arm-*) ABI="armeabi-v7a" ;;
               *) echo "::error title=无法识别 APK 架构::$APK" >&2; exit 1 ;;
             esac
             TARGET="artifacts/android/DeskEnglish_${VERSION}_android_${ABI}.apk"
