@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow, Window as TauriWindow } from '@tauri-apps/api/window';
 import {
   initDb,
@@ -324,6 +324,7 @@ function onSettingsTabStorage(e: StorageEvent): void {
 const {
   aiText,
   aiLoading,
+  aiVisible,
   aiError,
   aiConfig,
   aiDraftProvider,
@@ -333,11 +334,13 @@ const {
   aiShowKey,
   aiDraftPreset,
   loadSavedConfig,
-  onAiProviderChange,
+  selectAiProvider,
   saveAiForm,
   removeAiForm,
+  resetAiView,
   openProviderKeyPage,
   askAi,
+  retryAi,
 } = useAiExplain({
   currentWord: () => current.value?.word ?? null,
   openPanel: async () => {
@@ -346,6 +349,7 @@ const {
     await nextTick();
     await reportHitRegions();
   },
+  isAiPanelVisible: () => showDefinition.value && aiVisible.value,
   notify: (patch) => {
     // 只写浮窗状态栏；设置窗口有自己的就地反馈（aiSettingsMsg），
     // 更不能再借用 statusDetail——那是账号同步面板的提示位，借了就会串页。
@@ -365,12 +369,14 @@ async function saveAiSettings(): Promise<void> {
   aiSettingsMsg.value = error
     ? { text: error, tone: 'error' }
     : { text: `已保存，AI 释义将直连 ${aiDraftPreset.value.label}`, tone: 'success' };
+  if (!error) await emit('ai-config-changed');
 }
 
 async function clearAiSettings(): Promise<void> {
   try {
     await removeAiForm();
     aiSettingsMsg.value = { text: '已清除本机密钥', tone: 'info' };
+    await emit('ai-config-changed');
   } catch (err) {
     aiSettingsMsg.value = { text: `清除失败：${errorMessage(err)}`, tone: 'error' };
   }
@@ -507,6 +513,11 @@ onMounted(async () => {
     unlisteners.push(
       await listen('tray-feedback', () => {
         if (!isSettingsWindow) void openFeedbackFromTray();
+      })
+    );
+    unlisteners.push(
+      await listen('ai-config-changed', () => {
+        void loadSavedConfig();
       })
     );
 
@@ -709,9 +720,7 @@ async function updateDailyGoal(goal: number) {
 
 function resetCardState(): void {
   showDefinition.value = false;
-  aiText.value = '';
-  aiLoading.value = false;
-  aiError.value = null;
+  resetAiView();
   current.value = words.value[index.value] ?? null;
 }
 
@@ -1287,7 +1296,7 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
               :key="p.id"
               :class="['model-card', { on: aiDraftProvider === p.id }]"
               :aria-pressed="aiDraftProvider === p.id"
-              @click="aiDraftProvider = p.id; onAiProviderChange(); aiSettingsMsg = null"
+              @click="selectAiProvider(p.id); aiSettingsMsg = null"
             >
               <span class="model-glyph">{{ p.label.slice(0, 1).toUpperCase() }}</span>
               <span class="model-text">
@@ -1315,18 +1324,20 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
               />
               <button class="btn" @click="aiShowKey = !aiShowKey">{{ aiShowKey ? '隐藏' : '显示' }}</button>
             </div>
+            <p class="hint">每个厂商使用各自的 API Key；切换模型后原 Key 会被清空。</p>
 
-            <template v-if="aiIsCustomProvider">
-              <label class="field-label" for="ai-base">接口地址</label>
-              <input
-                id="ai-base"
-                v-model="aiDraftBase"
-                class="field mono"
-                placeholder="https://api.example.com/v1"
-                spellcheck="false"
-                @input="aiSettingsMsg = null"
-              />
-            </template>
+            <label class="field-label" for="ai-base">接口地址</label>
+            <input
+              id="ai-base"
+              v-model="aiDraftBase"
+              class="field mono"
+              placeholder="https://api.example.com/v1"
+              spellcheck="false"
+              :readonly="!aiIsCustomProvider"
+              :class="{ readonly: !aiIsCustomProvider }"
+              @input="aiSettingsMsg = null"
+            />
+            <p v-if="!aiIsCustomProvider" class="hint">已按所选厂商自动填写；只有“其他兼容接口”才可修改。</p>
 
             <label class="field-label" for="ai-model">模型名</label>
             <input
@@ -1722,7 +1733,7 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
               {{ current.definition }}
               <span v-if="current.example" class="example">{{ current.example }}</span>
             </div>
-            <div v-if="aiText || aiLoading || aiError" class="ai-bubble" :class="{ 'ai-bubble-error': aiError }">
+            <div v-if="aiVisible && (aiText || aiLoading || aiError)" class="ai-bubble" :class="{ 'ai-bubble-error': aiError }">
               <span class="ai-label">AI 释义</span>
               <!-- 失败：说明原因 + 给一个能走下去的按钮，而不是甩报错 -->
               <div v-if="aiError" class="ai-error">
@@ -1730,7 +1741,7 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
                 <button v-if="aiError.code === 'not-configured'" class="ai-action" @click="goConfigureAi">
                   去配置
                 </button>
-                <button v-else-if="aiError.code === 'network' || aiError.code === 'unknown' || aiError.code === 'quota'" class="ai-action" @click="askAi">
+                <button v-else-if="aiError.code === 'network' || aiError.code === 'unknown'" class="ai-action" @click="retryAi">
                   重试
                 </button>
               </div>
@@ -1743,7 +1754,7 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
 
         <GradeBar
           :show-definition="showDefinition"
-          :ai-active="Boolean(aiText) && !aiLoading"
+          :ai-active="aiVisible && Boolean(aiText) && !aiLoading"
           :ai-loading="aiLoading"
           :show-search="showSearch"
           @speak="speak"

@@ -26,6 +26,8 @@ export interface AiExplainDeps {
   currentWord: () => string | null;
   /** 释义面板默认收起，出结果前要先展开，否则用户点了像没反应 */
   openPanel: () => Promise<void>;
+  /** AI 气泡和释义面板是否同时可见，用于实现再次点击关闭 */
+  isAiPanelVisible: () => boolean;
   /** 状态栏提示（浮窗用），字段缺省表示该项保持不变 */
   notify: (patch: { message?: string; detail?: string; warn?: boolean }) => void;
 }
@@ -33,6 +35,8 @@ export interface AiExplainDeps {
 export function useAiExplain(deps: AiExplainDeps) {
   const aiText = ref('');
   const aiLoading = ref(false);
+  const aiVisible = ref(false);
+  let requestSeq = 0;
   /**
    * 失败信息带 code，是为了给出可执行的下一步
    * （未配置 → 去设置，密钥无效 → 检查配置，连不上 → 重试），
@@ -87,6 +91,15 @@ export function useAiExplain(deps: AiExplainDeps) {
   function onAiProviderChange(): void {
     aiDraftBase.value = aiDraftPreset.value.baseUrl;
     aiDraftModel.value = aiDraftPreset.value.model;
+    // 不同厂商的 Key 不通用；切换后必须重新填写，避免把旧厂商 Key 发给新厂商。
+    aiDraftKey.value = '';
+    aiShowKey.value = false;
+  }
+
+  function selectAiProvider(provider: AiDirectProviderId): void {
+    if (provider === aiDraftProvider.value) return;
+    aiDraftProvider.value = provider;
+    onAiProviderChange();
   }
 
   /**
@@ -138,6 +151,7 @@ export function useAiExplain(deps: AiExplainDeps) {
   async function removeAiForm(): Promise<void> {
     await clearAiConfig();
     aiConfig.value = null;
+    resetAiView();
     syncAiDraft(null);
     deps.notify({
       message: '已清除本机密钥',
@@ -158,16 +172,32 @@ export function useAiExplain(deps: AiExplainDeps) {
     }
   }
 
-  /** 请求一次释义：面板先展开，再直连厂商取文本 */
-  async function askAi(): Promise<void> {
+  /** 清理 AI 气泡，但不关闭单词释义本身。 */
+  function resetAiView(): void {
+    requestSeq += 1;
+    aiVisible.value = false;
+    aiText.value = '';
+    aiLoading.value = false;
+    aiError.value = null;
+  }
+
+  /** 真正发起请求；重试按钮也调用这里。 */
+  async function requestAi(): Promise<void> {
     const word = deps.currentWord();
     if (!word || aiLoading.value) return;
 
+    const seq = ++requestSeq;
     aiError.value = null;
     aiText.value = '';
+    aiVisible.value = true;
     await deps.openPanel();
 
-    const config = aiConfig.value;
+    let config = aiConfig.value;
+    // 设置窗口和浮窗是两个 WebView；即使事件尚未到达，点击时也再读一次持久化配置。
+    if (!config) {
+      await loadSavedConfig();
+      config = aiConfig.value;
+    }
     if (!config) {
       aiError.value = {
         code: 'not-configured',
@@ -177,16 +207,17 @@ export function useAiExplain(deps: AiExplainDeps) {
     }
 
     const onChunk = (text: string): void => {
-      aiText.value += text;
+      if (seq === requestSeq && aiVisible.value) aiText.value += text;
     };
     const onDone = (): void => {
-      aiLoading.value = false;
+      if (seq === requestSeq) aiLoading.value = false;
     };
 
     aiLoading.value = true;
     try {
       await aiExplainDirect(word, config, onChunk, onDone);
     } catch (err) {
+      if (seq !== requestSeq) return;
       aiLoading.value = false;
       const e = err instanceof AiError ? err : new AiError('unknown', String(err));
       aiError.value = { code: e.code, message: e.message };
@@ -200,9 +231,23 @@ export function useAiExplain(deps: AiExplainDeps) {
     }
   }
 
+  /** AI 图标是开关：第二次点击只清除 AI 结果，不关闭单词释义。 */
+  async function askAi(): Promise<void> {
+    if (deps.isAiPanelVisible()) {
+      resetAiView();
+      return;
+    }
+    await requestAi();
+  }
+
+  async function retryAi(): Promise<void> {
+    await requestAi();
+  }
+
   return {
     aiText,
     aiLoading,
+    aiVisible,
     aiError,
     aiConfig,
     aiDraftProvider,
@@ -212,10 +257,12 @@ export function useAiExplain(deps: AiExplainDeps) {
     aiShowKey,
     aiDraftPreset,
     loadSavedConfig,
-    onAiProviderChange,
+    selectAiProvider,
     saveAiForm,
     removeAiForm,
+    resetAiView,
     openProviderKeyPage,
     askAi,
+    retryAi,
   };
 }

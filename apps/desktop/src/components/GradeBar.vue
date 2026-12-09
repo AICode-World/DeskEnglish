@@ -34,7 +34,14 @@ const emit = defineEmits<{
     <button class="icon-btn" :class="{ 'is-active': showDefinition }" @click="emit('flip')" :title="showDefinition ? '隐藏释义 (空格)' : '显示释义 (空格)'">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
     </button>
-    <button class="icon-btn" :class="{ 'is-active': aiActive }" @click="emit('ask-ai')" :disabled="aiLoading" title="AI 释义（服务端生成）">
+    <button
+      class="icon-btn"
+      :class="{ 'is-active': aiActive }"
+      :aria-pressed="aiActive"
+      :aria-busy="aiLoading"
+      @click="emit('ask-ai')"
+      :title="aiActive ? '关闭 AI 释义' : 'AI 释义'"
+    >
       <!-- 星火/闪光 = AI 生成的通用符号；单颗星星容易被当成「收藏」 -->
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 3.5 13 8.6l5.1 1.5L13 11.6 11.5 16.7 10 11.6 4.9 10.1 10 8.6 11.5 3.5Z"/><path d="M18.5 15.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2Z"/><path d="M6 3.5l.5 1.5 1.5.5-1.5.5L6 7.5l-.5-1.5L4 5.5l1.5-.5L6 3.5Z"/></svg>
     </button>
