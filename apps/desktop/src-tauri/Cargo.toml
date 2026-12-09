@@ -1,6 +1,6 @@
 [package]
 name = "desk-english"
-version = "1.0.6"
+version = "1.0.7"
 description = "桌面词点 - 每天扫一眼的桌面背单词应用"
 authors = ["桌面词点"]
 edition = "2021"
