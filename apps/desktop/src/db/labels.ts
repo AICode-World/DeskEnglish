@@ -39,7 +39,6 @@ export const BOOK_LABELS: Readonly<Record<string, string>> = {
   ielts: '雅思词汇',
   gre_abridged: 'GRE精简词汇',
   gre_full: 'GRE完整词汇',
-  business: '商务英语',
   // 词典领域
   medical: '医学',
   clinical: '临床医学',
@@ -48,6 +47,7 @@ export const BOOK_LABELS: Readonly<Record<string, string>> = {
   health_admin: '医疗机构',
   legal: '法律',
   finance: '金融',
+  economics: '经济',
   computer: '计算机',
 };
 

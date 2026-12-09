@@ -1,9 +1,6 @@
 package com.zhuomiancidian.overlay
 
 import android.app.Activity
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -19,7 +16,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Android 侧安全存储与悬浮窗控制。
+ * Android 侧安全存储。
  *
  * 密钥只存在 Android Keystore，文件即使被 root/adb 取出也无法在设备外解密。
  * 所有写操作都同步完成后再 resolve，避免前端误以为已持久化。
@@ -109,56 +106,8 @@ class MobileServicesPlugin(private val activity: Activity) : Plugin(activity) {
         }.onSuccess { invoke.resolve(it) }.onFailure { invoke.reject(it.message) }
     }
 
-    @Command
-    fun overlayStatus(invoke: Invoke) {
-        runCatching {
-            JSObject()
-                .put("granted", OverlayPermission.canDrawOverlays(activity))
-                .put("running", OverlayEventBus.serviceRunning())
-        }.onSuccess { invoke.resolve(it) }.onFailure { invoke.reject(it.message) }
-    }
-
-    @Command
-    fun requestOverlayPermission(invoke: Invoke) {
-        val opened = OverlayPermission.requestOverlayPermission(activity)
-        if (opened) invoke.resolve() else invoke.reject("无法打开悬浮窗授权页")
-    }
-
-    @Command
-    fun startOverlay(invoke: Invoke) {
-        OverlayBridge.initialize(activity.applicationContext)
-        val granted = OverlayPermission.canDrawOverlays(activity)
-        if (!granted) {
-            invoke.reject("请先授予悬浮窗权限", "OVERLAY_PERMISSION_REQUIRED")
-            return
-        }
-        if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            activity.requestPermissions(
-                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                NOTIFICATION_PERMISSION_REQUEST
-            )
-        }
-        val started = OverlayServiceLauncher.start(activity)
-        if (!started) {
-            invoke.reject("启动悬浮词卡服务失败", "OVERLAY_START_FAILED")
-            return
-        }
-        invoke.resolve(JSObject().put("started", true))
-    }
-
-    @Command
-    fun stopOverlay(invoke: Invoke) {
-        OverlayServiceLauncher.stop(activity)
-        invoke.resolve()
-    }
-
     companion object {
         private const val KEY_ALIAS = "desk_english_secure_v1"
         private const val MAX_SECRET_LENGTH = 64 * 1024
-        private const val NOTIFICATION_PERMISSION_REQUEST = 4102
     }
 }

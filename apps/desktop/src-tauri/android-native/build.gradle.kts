@@ -1,12 +1,8 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 // 独立成 com.android.library 的原因：
-//   1. 悬浮窗是纯 Android 能力（WindowManager / FileObserver / 前台 Service），
-//      与 Tauri 的 app 模块只通过「私有目录文件协议」通信，不需要 JNI 或 Tauri Plugin；
-//   2. 独立模块可在不触碰 tauri.conf.json / Rust 桥接层的前提下单独演进，
-//      也不会把 Android SDK 依赖泄漏进桌面端构建。
-// 不复用桌面端 pet 代码：桌面 pet 是 Tauri 的 DOM/WebView 窗口，
-//   依赖浏览器布局与前端状态管理，无法在 Android WindowManager 上直接复用。
+//   Android Keystore 加密属于平台原生能力，通过 Tauri mobile plugin 暴露给前端；
+//   独立模块避免把 Android SDK 依赖泄漏进桌面端构建。
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")

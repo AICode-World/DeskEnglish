@@ -1,9 +1,7 @@
 /**
- * Android 原生能力桥：安全存储与悬浮窗控制。
+ * Android 原生能力桥：安全存储。
  *
- * 以 Tauri mobile plugin 注册，而不是继续用 control.json 轮询。插件调用由当前
- * WebView Activity 发起，满足 Android 12+ 前台服务启动限制，也避免 JNI 在
- * attach 线程查找应用类失败的问题。
+ * 以 Tauri mobile plugin 注册，避免 JNI 在 attach 线程查找应用类失败的问题。
  */
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::Wry;
@@ -54,6 +52,7 @@ where
 }
 
 #[cfg(not(target_os = "android"))]
+#[allow(dead_code)]
 pub async fn call<T>(
     _app: &tauri::AppHandle,
     _command: &str,

@@ -20,7 +20,16 @@ RES = os.path.join(ROOT, "apps", "desktop", "src-tauri", "resources")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from test_search import build_runtime  # noqa: E402  复用建库逻辑
 
-QUERIES = ["escape", "diagnosis", "法律", "fever", "abandon"]
+QUERIES = [
+    "escape",
+    "diagnosis",
+    "fever",
+    "contract",
+    "stock market",
+    "marginal utility",
+    "machine learning",
+    "abandon",
+]
 
 
 def run(conn, q, limit=40):
@@ -96,7 +105,7 @@ def main():
         conn.close()
         print()
         if ok:
-            print("[结论] 搜索不依赖当前选中词库，始终覆盖全部 13 个词库 + 专业词典")
+            print("[结论] 搜索不依赖当前选中词库，覆盖 13 个词库以及医学/法律/金融/经济/计算机专业词典")
             return 0
         print("[FAIL] 存在无结果的查询")
         return 1

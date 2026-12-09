@@ -25,6 +25,7 @@
   height: 100dvh;
   display: grid;
   grid-template-columns: 216px 1fr;
+  grid-template-rows: minmax(0, 1fr);
   background: var(--panel);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -38,8 +39,107 @@
   padding-bottom: env(safe-area-inset-bottom);
   padding-left: env(safe-area-inset-left);
 }
+
+.settings-shell.has-custom-titlebar {
+  grid-template-rows: 40px minmax(0, 1fr);
+}
+
+.settings-titlebar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 14px;
+  background: var(--rail);
+  border-bottom: 1px solid var(--line-soft);
+  user-select: none;
+  cursor: default;
+}
+
+.settings-titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.settings-titlebar-brand small {
+  color: var(--text-3);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.settings-titlebar-mark {
+  width: 19px;
+  height: 19px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  background: var(--lime);
+  color: #0F0F0F;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.settings-window-controls {
+  height: 100%;
+  display: flex;
+  align-self: stretch;
+}
+
+.settings-window-btn {
+  width: 46px;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-2);
+  cursor: default;
+  transition: background 0.12s, color 0.12s;
+}
+
+.settings-window-btn svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.1;
+}
+
+.settings-window-btn:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+}
+
+.settings-window-btn:active {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.settings-window-close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+.settings-shell.has-custom-titlebar .settings-rail,
+.settings-shell.has-custom-titlebar .settings-main {
+  grid-row: 2;
+}
+
 @media (max-width: 720px) {
-  .settings-shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .settings-shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+  .settings-shell.has-custom-titlebar {
+    grid-template-rows: 40px auto minmax(0, 1fr);
+  }
+  .settings-shell.has-custom-titlebar .settings-rail { grid-row: 2; }
+  .settings-shell.has-custom-titlebar .settings-main { grid-row: 3; }
   .inline-row { flex-wrap: wrap; }
   .panel-actions { flex-wrap: wrap; }
   .rail-item, .btn, .panel-actions button { min-height: 44px; }
@@ -63,6 +163,17 @@
 .rail-brand-text { display: flex; flex-direction: column; line-height: 1.25; }
 .rail-brand-text b { font-size: 13px; font-weight: 650; }
 .rail-brand-text small { font-size: 9px; letter-spacing: 0.06em; color: var(--text-3); }
+.mobile-settings-back {
+  margin-left: auto;
+  padding: 7px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+}
+.mobile-settings-back:active { background: var(--lime-soft); color: var(--lime); }
 .rail-nav { display: flex; flex-direction: column; gap: 3px; }
 .rail-item {
   appearance: none; border: 0; background: transparent; color: var(--text-2);
@@ -464,6 +575,7 @@
   gap: 4px;
   min-height: 0;
   overflow-y: auto;
+  padding-right: 2px;
 }
 
 .book-row {
@@ -550,6 +662,53 @@
 .book-row:hover,
 .book-row.active { border-color: var(--lime); color: var(--lime); background: var(--lime-soft); }
 .book-row-count { color: var(--text-3); }
+
+/*
+ * WebView2 默认会绘制亮色滚动条和上下箭头，在暗色浮层里非常突兀。
+ * Chromium 与 Firefox 两条路径都覆盖；隐藏 scrollbar-button，保留滚轮、
+ * 拖动滑块、触控板滚动和键盘滚动。
+ */
+.panel-overlay,
+.panel-overlay *,
+.settings-shell,
+.settings-shell * {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(174, 182, 162, 0.38) rgba(15, 15, 15, 0.38);
+}
+.panel-overlay *::-webkit-scrollbar,
+.settings-shell *::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.panel-overlay *::-webkit-scrollbar-track,
+.settings-shell *::-webkit-scrollbar-track {
+  background: rgba(15, 15, 15, 0.38);
+  border-radius: 999px;
+}
+.panel-overlay *::-webkit-scrollbar-thumb,
+.settings-shell *::-webkit-scrollbar-thumb {
+  min-height: 36px;
+  background: rgba(174, 182, 162, 0.38);
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+.panel-overlay *::-webkit-scrollbar-thumb:hover,
+.settings-shell *::-webkit-scrollbar-thumb:hover {
+  background: rgba(218, 250, 156, 0.55);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.panel-overlay *::-webkit-scrollbar-button,
+.settings-shell *::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.panel-overlay *::-webkit-scrollbar-corner,
+.settings-shell *::-webkit-scrollbar-corner {
+  background: transparent;
+}
 
 /* 意见反馈表单 */
 .feedback-card { max-height: 440px; }
@@ -645,6 +804,27 @@
 .import-entry-btn { border-color: var(--lime); color: var(--lime); }
 .import-entry-btn:hover { background: var(--lime-soft); }
 .import-entry-hint { font-size: 11.5px; color: var(--text-3); }
+
+/* 专业词典发现入口：与“背单词词库”明确区分，避免用户误以为会加入复习 */
+.dictionary-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 14px;
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(218, 250, 156, 0.08), rgba(218, 250, 156, 0.025));
+}
+.dictionary-entry-title { color: var(--text); font-size: 12.5px; font-weight: 650; }
+.dictionary-entry-desc { margin-top: 2px; color: var(--text-3); font-size: 11px; }
+.dictionary-entry-btn { flex-shrink: 0; border-color: rgba(218, 250, 156, 0.28); color: var(--lime); }
+.dictionary-entry-btn:hover { background: var(--lime-soft); border-color: var(--lime); }
+@media (max-width: 560px) {
+  .dictionary-entry { align-items: stretch; flex-direction: column; }
+  .dictionary-entry-btn { width: 100%; }
+}
 
 .import-overlay { z-index: 10000; }
 .import-card {

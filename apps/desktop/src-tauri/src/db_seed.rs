@@ -57,7 +57,7 @@ static SEED_DBS: &[(&str, &[u8])] = &[
 /// 只要词库数据有改动（增删词、修释义、换数据源）就必须 +1，
 /// 否则老用户不会收到更新（因为按 book_tag 判断会跳过）。
 /// 与 scripts/wordbank_manifest.json 的 content_version 保持一致。
-const SEED_VERSION: i64 = 2;
+const SEED_VERSION: i64 = 3;
 
 /// 专业词典数据（搜词功能用，键为表名）
 /// 这类文件不是「背单词词库」，而是「中文名/英文名/释义」对照表，

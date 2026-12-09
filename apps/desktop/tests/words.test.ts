@@ -56,6 +56,31 @@ describe('取今日待复习词', () => {
     const rows = await words.listDueWords(null, 'cet4_full', 1);
     expect(rows).toHaveLength(1);
   });
+
+  it('随机学习仍然只返回当前词库且不重复', async () => {
+    const rows = await words.listDueWords(null, 'cet4_full', 10, true);
+    expect(new Set(rows.map((r) => r.book_tag))).toEqual(new Set(['cet4_full']));
+    expect(new Set(rows.map((r) => r.id)).size).toBe(rows.length);
+  });
+
+  it('追加新词时排除当前轮次已有词，不会从头重载', async () => {
+    const rows = await words.listAdditionalWords(null, 'cet4_full', 10, ['1']);
+    expect(rows.map((r) => r.word)).toEqual(['ability']);
+  });
+
+  it('登录时追加词仍遵守到期条件并排除已有词', async () => {
+    const now = Date.now();
+    insertState(db, 'u1', '1', now - 60_000);
+    insertState(db, 'u1', '2', now + 86_400_000);
+
+    const rows = await words.listAdditionalWords('u1', 'cet4_full', 10, ['1']);
+    expect(rows).toEqual([]);
+  });
+
+  it('随机追加模式仍排除当前轮次已有词', async () => {
+    const rows = await words.listAdditionalWords(null, 'cet4_full', 10, ['1'], true);
+    expect(rows.map((r) => r.word)).toEqual(['ability']);
+  });
 });
 
 describe('搜索', () => {

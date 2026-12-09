@@ -45,12 +45,18 @@ const emit = defineEmits<{
       <!-- 星火/闪光 = AI 生成的通用符号；单颗星星容易被当成「收藏」 -->
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 3.5 13 8.6l5.1 1.5L13 11.6 11.5 16.7 10 11.6 4.9 10.1 10 8.6 11.5 3.5Z"/><path d="M18.5 15.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2Z"/><path d="M6 3.5l.5 1.5 1.5.5-1.5.5L6 7.5l-.5-1.5L4 5.5l1.5-.5L6 3.5Z"/></svg>
     </button>
-    <button class="icon-btn" :class="{ 'is-active': showSearch }" @click="emit('search')" title="搜词 (Ctrl+F)">
+    <button
+      class="icon-btn search-pill"
+      :class="{ 'is-active': showSearch }"
+      @click="emit('search')"
+      title="搜索医学、法律、金融、经济、计算机专业词典；只查不背 (Ctrl+F)"
+    >
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <span>查专业词</span>
     </button>
     <span class="spacer" />
-    <span class="shortcut-hint" v-if="showDefinition">1234 评分 · ←→ 翻词</span>
-    <span class="shortcut-hint" v-else>←→ 翻词 · Ctrl+F 搜词</span>
+    <span class="shortcut-hint" v-if="showDefinition">1234 评分</span>
+    <span class="shortcut-hint" v-else>Ctrl+F</span>
   </div>
 
   <!-- 评分：主操作，色彩编码 -->

@@ -34,6 +34,9 @@
         "title": "桌面词点 设置",
         "width": 860,
         "height": 600,
+        "backgroundColor": "#191C16",
+        "decorations": false,
+        "shadow": true,
         "visible": false,
         "center": true
       }

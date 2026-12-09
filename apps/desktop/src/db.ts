@@ -51,8 +51,18 @@ export const listBookTags = (): Promise<string[]> => words.listBookTags();
 export const listDueWords = (
   userId: string | null,
   bookTag: string,
-  limit = 20
-): Promise<WordRow[]> => words.listDueWords(userId, bookTag, limit);
+  limit = 20,
+  shuffle = false
+): Promise<WordRow[]> => words.listDueWords(userId, bookTag, limit, shuffle);
+
+export const listAdditionalWords = (
+  userId: string | null,
+  bookTag: string,
+  limit: number,
+  excludeIds: string[],
+  shuffle = false
+): Promise<WordRow[]> =>
+  words.listAdditionalWords(userId, bookTag, limit, excludeIds, shuffle);
 
 export const getBookStats = (bookTag: string): Promise<{ total: number }> =>
   words.getBookStats(bookTag);

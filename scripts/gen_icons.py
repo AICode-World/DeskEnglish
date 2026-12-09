@@ -8,6 +8,7 @@
 输出：apps/desktop/src-tauri/icons/ 下的 png / ico / icns
 """
 from pathlib import Path
+import shutil
 import subprocess
 
 from PIL import Image, ImageDraw, ImageFont
@@ -60,11 +61,43 @@ def render(size: int, radius_ratio: float = 0.22, glyph_ratio: float = 0.58) -> 
     return img.resize((size, size), Image.LANCZOS)
 
 
+def render_android_foreground(size: int) -> Image.Image:
+    """
+    Android adaptive icon 的前景层必须透明，背景由 ic_launcher_background 提供。
+    不能再把带青柠底板的完整图标塞进前景层，否则启动器二次裁切后会显得
+    字很小，某些厂商启动器还会继续显示缓存的旧构图。
+    """
+    scale = 4
+    s = size * scale
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    # 字形控制在 adaptive icon 的 66% 安全区内。
+    font = _font(int(s * 0.46))
+    draw.text((s / 2, s / 2), GLYPH, font=font, fill=GLYPH_COLOR, anchor="mm")
+    return img.resize((size, size), Image.LANCZOS)
+
+
+def refresh_android_adaptive_icons() -> None:
+    for density, size in {
+        "mdpi": 108,
+        "hdpi": 162,
+        "xhdpi": 216,
+        "xxhdpi": 324,
+        "xxxhdpi": 432,
+    }.items():
+        path = ICON_DIR / "android" / f"mipmap-{density}" / "ic_launcher_foreground.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        render_android_foreground(size).save(path, "PNG")
+
+
 def refresh_platform_icons() -> None:
     """以 icon.png 为唯一母版，刷新 Windows/macOS/iOS/Android 各平台图标。"""
+    pnpm = shutil.which("pnpm")
+    if not pnpm:
+        raise SystemExit("未找到 pnpm，请先准备 Node.js 与 pnpm 环境")
     subprocess.run(
         [
-            "pnpm",
+            pnpm,
             "--filter",
             "@desk-english/desktop",
             "tauri",
@@ -84,6 +117,7 @@ def refresh_platform_icons() -> None:
         "</resources>\n",
         encoding="utf-8",
     )
+    refresh_android_adaptive_icons()
 
 
 def main() -> None:

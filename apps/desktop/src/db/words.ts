@@ -76,11 +76,20 @@ export function createWordRepository(db: SqlExecutor) {
   async function listDueWords(
     userId: string | null,
     bookTag: string,
-    limit = 20
+    limit = 20,
+    shuffle = false
   ): Promise<WordRow[]> {
     if (!userId) {
       // 未登录：从指定词库取新词
-      return listWords(bookTag, limit);
+      if (!shuffle) return listWords(bookTag, limit);
+      return db.select<WordRow[]>(
+        `SELECT id, word, phonetic, definition, example, book_tag
+         FROM english_study_words
+         WHERE book_tag = $1
+         ORDER BY RANDOM()
+         LIMIT $2`,
+        [bookTag, limit]
+      );
     }
     return db.select<WordRow[]>(
       `SELECT w.id, w.word, w.phonetic, w.definition, w.example, w.book_tag
@@ -89,9 +98,50 @@ export function createWordRepository(db: SqlExecutor) {
          ON s.word_id = w.id AND s.user_id = $1
        WHERE w.book_tag = $4
          AND (s.next_review IS NULL OR s.next_review <= $2)
-       ORDER BY COALESCE(s.next_review, 0)
+       ORDER BY ${shuffle ? 'RANDOM()' : 'COALESCE(s.next_review, 0), w.id'}
        LIMIT $3`,
       [userId, Date.now(), limit, bookTag]
+    );
+  }
+
+  /**
+   * 追加一批尚未出现在当前轮次里的词。
+   * “再学 10 个”必须追加而不是扩大 limit 后重载，否则离线模式会从第一个词
+   * 重新开始，卡片位置、本轮总数和已复习数量都会突然变化。
+   */
+  async function listAdditionalWords(
+    userId: string | null,
+    bookTag: string,
+    limit: number,
+    excludeIds: string[],
+    shuffle = false
+  ): Promise<WordRow[]> {
+    const excluded = [...new Set(excludeIds.filter(Boolean))];
+    const exclusion = excluded.length
+      ? ` AND w.id NOT IN (${excluded.map((_, index) => `$${index + (userId ? 5 : 3)}`).join(',')})`
+      : '';
+
+    if (!userId) {
+      return db.select<WordRow[]>(
+        `SELECT w.id, w.word, w.phonetic, w.definition, w.example, w.book_tag
+         FROM english_study_words w
+         WHERE w.book_tag = $1${exclusion}
+         ORDER BY ${shuffle ? 'RANDOM()' : 'w.id'}
+         LIMIT $2`,
+        [bookTag, limit, ...excluded]
+      );
+    }
+
+    return db.select<WordRow[]>(
+      `SELECT w.id, w.word, w.phonetic, w.definition, w.example, w.book_tag
+       FROM english_study_words w
+       LEFT JOIN english_study_user_word_state s
+         ON s.word_id = w.id AND s.user_id = $1
+       WHERE w.book_tag = $2
+         AND (s.next_review IS NULL OR s.next_review <= $3)${exclusion}
+       ORDER BY ${shuffle ? 'RANDOM()' : 'COALESCE(s.next_review, 0), w.id'}
+       LIMIT $4`,
+      [userId, bookTag, Date.now(), limit, ...excluded]
     );
   }
 
@@ -258,6 +308,7 @@ export function createWordRepository(db: SqlExecutor) {
   return {
     listBookTags,
     listDueWords,
+    listAdditionalWords,
     getBookStats,
     searchAll,
     getDictionaryCount,

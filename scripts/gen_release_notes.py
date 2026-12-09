@@ -180,7 +180,7 @@ def render(
         "",
         "### 安装包",
         "- Windows: `.exe` 安装版 / `.msi`",
-        "- Android: 按 CPU 架构拆分的 `.apk`（现代手机优先下载 `arm64-v8a`；32 位设备使用 `armeabi-v7a`）",
+        "- Android: `.apk`（仅支持 `arm64-v8a`，不再提供 32 位 `armeabi-v7a` 包）",
         "",
         "### 词库",
         "内置词库清单见 [`scripts/wordbank_manifest.json`](scripts/wordbank_manifest.json)。",

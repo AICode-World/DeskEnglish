@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow, Window as TauriWindow } from '@tauri-apps/api/window';
 import {
   initDb,
   listDueWords,
+  listAdditionalWords,
   getSyncMeta,
   listBookTags,
   getBookStats,
@@ -49,10 +50,16 @@ const words = ref<WordRow[]>([]);
 const index = ref(0);
 const current = ref<WordRow | null>(null);
 const batchSize = ref(20);
+const shuffleWords = ref(false);
 const currentBook = ref('cet4_full');
 const availableBooks = ref<string[]>([]);
 const bookStats = ref<Record<string, { total: number }>>({});
 const cardRef = ref<HTMLElement | null>(null);
+const sharedRoundTotal = ref(0);
+const sharedRoundReviewed = ref(0);
+const hasRoundSnapshot = ref(false);
+const loadingMore = ref(false);
+const reviewedIds = ref<Set<string>>(new Set());
 
 /** 每日目标选项 */
 const dailyGoals = [5, 10, 20, 30, 50];
@@ -123,6 +130,7 @@ const {
  * 两个窗口加载同一个前端，必须按 label 分流，否则设置窗口也会被命中检测循环穿透而点不动。
  */
 const appWindow = getCurrentWindow();
+const settingsMaximized = ref(false);
 
 /**
  * 是否移动端（Android / iOS）。
@@ -155,6 +163,124 @@ const cardAlpha = ref(1);
 /** 配置键：两个窗口共享 localStorage，改一处另一处通过 storage 事件即时同步 */
 const SHAPE_KEY = 'deskenglish.card-shape';
 const ALPHA_KEY = 'deskenglish.card-alpha';
+const ROUND_STATE_KEY = 'deskenglish.round-state';
+const ROUND_COMMAND_KEY = 'deskenglish.round-command';
+
+interface RoundSnapshot {
+  bookTag: string;
+  total: number;
+  reviewed: number;
+  dailyGoal: number;
+  shuffleWords: boolean;
+  updatedAt: number;
+}
+
+interface RoundCommand {
+  action: 'goal' | 'book' | 'restart' | 'shuffle';
+  value?: string | number | boolean;
+  nonce: number;
+}
+
+/** 本轮实际状态由浮窗维护，并通过 localStorage 同步给设置窗口。 */
+function readRoundSnapshot(): void {
+  try {
+    const raw = localStorage.getItem(ROUND_STATE_KEY);
+    if (!raw) return;
+    const snapshot = JSON.parse(raw) as Partial<RoundSnapshot>;
+    if (Number.isFinite(snapshot.total) && Number(snapshot.total) >= 0) {
+      sharedRoundTotal.value = Number(snapshot.total);
+      hasRoundSnapshot.value = true;
+    }
+    if (Number.isFinite(snapshot.reviewed) && Number(snapshot.reviewed) >= 0) {
+      sharedRoundReviewed.value = Number(snapshot.reviewed);
+    }
+    if (typeof snapshot.bookTag === 'string' && snapshot.bookTag) {
+      currentBook.value = snapshot.bookTag;
+    }
+    if (Number.isFinite(snapshot.dailyGoal) && Number(snapshot.dailyGoal) > 0) {
+      batchSize.value = Number(snapshot.dailyGoal);
+    }
+    if (typeof snapshot.shuffleWords === 'boolean') {
+      shuffleWords.value = snapshot.shuffleWords;
+    }
+  } catch {
+    // localStorage 不可用或旧数据损坏时，由当前窗口自己的状态兜底
+  }
+}
+
+function publishRoundState(): void {
+  if (isSettingsWindow) return;
+  const snapshot: RoundSnapshot = {
+    bookTag: currentBook.value,
+    total: words.value.length,
+    reviewed: Math.min(reviewedIds.value.size, words.value.length),
+    dailyGoal: batchSize.value,
+    shuffleWords: shuffleWords.value,
+    updatedAt: Date.now(),
+  };
+  sharedRoundTotal.value = snapshot.total;
+  sharedRoundReviewed.value = snapshot.reviewed;
+  hasRoundSnapshot.value = true;
+  try {
+    localStorage.setItem(ROUND_STATE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // 跨窗口显示失败不应影响学习流程
+  }
+}
+
+function sendRoundCommand(
+  action: RoundCommand['action'],
+  value?: string | number | boolean
+): void {
+  const command: RoundCommand = { action, value, nonce: Date.now() };
+  try {
+    localStorage.setItem(ROUND_COMMAND_KEY, JSON.stringify(command));
+  } catch {
+    // 存储失败时当前窗口仍会完成数据库写入，下次启动按设置生效
+  }
+}
+
+function onRoundStorage(e: StorageEvent): void {
+  if (e.key === ROUND_STATE_KEY) {
+    readRoundSnapshot();
+    return;
+  }
+  if (e.key !== ROUND_COMMAND_KEY || !e.newValue || isSettingsWindow) return;
+  try {
+    const command = JSON.parse(e.newValue) as RoundCommand;
+    if (command.action === 'restart') {
+      // restartRound 内部会按当前窗口角色决定是否直接执行。
+      void restartRound();
+      return;
+    }
+    if (command.action === 'goal' && Number(command.value) > 0) {
+      batchSize.value = Number(command.value);
+      void loadWords();
+      return;
+    }
+    if (command.action === 'book' && typeof command.value === 'string') {
+      currentBook.value = command.value;
+      void loadWords();
+      return;
+    }
+    if (command.action === 'shuffle' && typeof command.value === 'boolean') {
+      shuffleWords.value = command.value;
+      void loadWords();
+    }
+  } catch {
+    // 忽略不完整/损坏的跨窗口命令
+  }
+}
+
+const settingsRoundTotal = computed(() =>
+  isMobile || !hasRoundSnapshot.value ? words.value.length : sharedRoundTotal.value
+);
+const settingsRoundReviewed = computed(() =>
+  isMobile
+    ? Math.min(reviewedIds.value.size, words.value.length)
+    : Math.min(sharedRoundReviewed.value, settingsRoundTotal.value)
+);
+const roundWasExtended = computed(() => settingsRoundTotal.value > batchSize.value);
 
 /** 从本地存储恢复形态与透明度偏好 */
 function readCardPrefs(): void {
@@ -210,78 +336,7 @@ function onCardPrefsStorage(e: StorageEvent): void {
 type SettingsTab = 'study' | 'ai' | 'account' | 'about';
 const SETTINGS_TAB_KEY = 'deskenglish.settings-tab';
 const activeSettingsTab = ref<SettingsTab>('study');
-
-/** Android 悬浮词卡状态：权限、前台服务和提示都由原生插件实时返回。 */
-const overlayPermission = ref(false);
-const overlayRunning = ref(false);
-const overlayBusy = ref(false);
-const overlayMessage = ref('');
-
-async function refreshOverlayStatus(): Promise<void> {
-  if (!isMobile) return;
-  try {
-    const status = await invoke<{ granted: boolean; running: boolean }>(
-      'overlay_permission_status'
-    );
-    overlayPermission.value = status.granted;
-    overlayRunning.value = status.running;
-  } catch (err) {
-    overlayMessage.value = `读取悬浮卡状态失败：${errorMessage(err)}`;
-  }
-}
-
-async function requestOverlayPermission(): Promise<void> {
-  overlayBusy.value = true;
-  overlayMessage.value = '';
-  try {
-    await invoke('request_overlay_permission');
-    overlayMessage.value = '请按系统提示授权，返回后再点“启动悬浮卡”。';
-  } catch (err) {
-    overlayMessage.value = `无法打开授权页：${errorMessage(err)}`;
-  } finally {
-    overlayBusy.value = false;
-  }
-}
-
-async function startMobileOverlay(): Promise<void> {
-  overlayBusy.value = true;
-  overlayMessage.value = '';
-  try {
-    await refreshOverlayStatus();
-    if (!overlayPermission.value) {
-      await requestOverlayPermission();
-      return;
-    }
-    const prepared = await invoke<{ count: number }>('prefetch_overlay_batch', {
-      limit: batchSize.value,
-      userId: loginUserId.value,
-    });
-    if (prepared.count === 0) {
-      throw new Error('当前词库没有可显示的单词，请先完成词库初始化');
-    }
-    await invoke('start_floating_overlay');
-    overlayRunning.value = true;
-    overlayMessage.value = '悬浮词卡已启动，可返回桌面使用。';
-  } catch (err) {
-    overlayMessage.value = `启动失败：${errorMessage(err)}`;
-  } finally {
-    overlayBusy.value = false;
-  }
-}
-
-async function stopMobileOverlay(): Promise<void> {
-  overlayBusy.value = true;
-  overlayMessage.value = '';
-  try {
-    await invoke('stop_floating_overlay');
-    overlayRunning.value = false;
-    overlayMessage.value = '悬浮词卡已停止。';
-  } catch (err) {
-    overlayMessage.value = `停止失败：${errorMessage(err)}`;
-  } finally {
-    overlayBusy.value = false;
-  }
-}
+const showMobileSettings = ref(false);
 
 function selectSettingsTab(tab: SettingsTab): void {
   activeSettingsTab.value = tab;
@@ -294,6 +349,10 @@ function selectSettingsTab(tab: SettingsTab): void {
  */
 async function focusSettingsTab(tab: SettingsTab): Promise<void> {
   activeSettingsTab.value = tab;
+  if (isMobile) {
+    showMobileSettings.value = true;
+    return;
+  }
   if (!isSettingsWindow) {
     try {
       localStorage.setItem(SETTINGS_TAB_KEY, tab);
@@ -368,7 +427,7 @@ async function saveAiSettings(): Promise<void> {
   const error = await saveAiForm();
   aiSettingsMsg.value = error
     ? { text: error, tone: 'error' }
-    : { text: `已保存，AI 释义将直连 ${aiDraftPreset.value.label}`, tone: 'success' };
+    : { text: `已保存 ${aiDraftPreset.value.label} 配置`, tone: 'success' };
   if (!error) await emit('ai-config-changed');
 }
 
@@ -433,9 +492,11 @@ let gradingInFlight = false;
 let stopAutoSync: (() => void) | undefined;
 let loadWordsSeq = 0;
 
-/** 进度：已评分 / 本轮总数 */
+/** 进度：当前浏览位置 / 本轮总数。第 20/20 张卡应显示 100%，而不是 95%。 */
 const progress = computed(() =>
-  words.value.length === 0 ? 0 : Math.round((index.value / words.value.length) * 100)
+  words.value.length === 0
+    ? 0
+    : Math.min(100, Math.round(((index.value + 1) / words.value.length) * 100))
 );
 
 /** ============ 生命周期 ============ */
@@ -466,6 +527,7 @@ onMounted(async () => {
     // 恢复每日目标
     const goal = await getDailyGoal();
     batchSize.value = goal;
+    shuffleWords.value = (await getSetting('shuffle_words')) === '1';
 
     // 版本与内容规模（设置页展示）
     appVersion.value = await currentVersion();
@@ -493,10 +555,12 @@ onMounted(async () => {
 
     // 恢复词卡形态与透明度，并监听另一个窗口的改动（两个窗口都执行）
     readCardPrefs();
+    if (isSettingsWindow && !isMobile) readRoundSnapshot();
     if (!isSettingsWindow && isWide.value) {
       await invoke('set_pet_shape', { wide: true }).catch(() => {});
     }
     window.addEventListener('storage', onCardPrefsStorage);
+    window.addEventListener('storage', onRoundStorage);
 
     // 托盘菜单触发的事件（两个窗口都监听，避免只有浮窗在线时漏响应）
     unlisteners.push(
@@ -531,7 +595,7 @@ onMounted(async () => {
       }
       window.addEventListener('storage', onSettingsTabStorage);
 
-      if (isMobile) void refreshOverlayStatus();
+      if (!isMobile) settingsMaximized.value = await appWindow.isMaximized().catch(() => false);
 
       // 后台静默检查更新：仅桌面端；Android 更新器不参与移动构建。
       // 失败静默忽略（未配置 pubkey、离线等都属于正常情况）。
@@ -582,11 +646,26 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown);
   window.removeEventListener('storage', onSettingsTabStorage);
   window.removeEventListener('storage', onCardPrefsStorage);
+  window.removeEventListener('storage', onRoundStorage);
   if (codeTimer) window.clearInterval(codeTimer);
   if (hitTimer) window.clearInterval(hitTimer);
   stopAutoSync?.();
   stopAutoSync = undefined;
 });
+
+// 浮窗是“本轮状态”的唯一拥有者；设置窗口只读取快照，不各自维护一份进度。
+watch(
+  [
+    () => words.value.length,
+    () => reviewedIds.value.size,
+    index,
+    currentBook,
+    batchSize,
+    shuffleWords,
+  ],
+  () => publishRoundState(),
+  { flush: 'post' }
+);
 
 /**
  * 上报可交互矩形给 Rust 命中检测线程。
@@ -594,6 +673,7 @@ onBeforeUnmount(() => {
  * 坐标是本窗口内的 CSS 逻辑像素，Rust 侧再按窗口原点和缩放比换算成屏幕坐标。
  */
 async function reportHitRegions(): Promise<void> {
+  if (isMobile) return;
   // 任一浮层铺满整窗：只报卡片矩形的话面板下半部分会被判定为空白而穿透，按钮点不动
   const overlayOpen =
     showSearch.value || showBooks.value || showGuide.value || showFeedback.value;
@@ -621,10 +701,16 @@ async function reportHitRegions(): Promise<void> {
 async function loadWords(): Promise<void> {
   const requestId = ++loadWordsSeq;
   const book = currentBook.value;
-  const loaded = await listDueWords(loginUserId.value, book, batchSize.value);
+  const loaded = await listDueWords(
+    loginUserId.value,
+    book,
+    batchSize.value,
+    shuffleWords.value
+  );
   if (requestId !== loadWordsSeq) return;
   words.value = loaded;
   index.value = 0;
+  reviewedIds.value = new Set();
   resetCardState();
   
   // 加载词库统计
@@ -643,6 +729,12 @@ async function loadWords(): Promise<void> {
 async function switchBook(tag: string) {
   currentBook.value = tag;
   await setCurrentBook(tag);
+  if (isSettingsWindow && !isMobile) {
+    sendRoundCommand('book', tag);
+    setStatus(`已切换到${getBookName(tag)}`, 'success');
+    showBooks.value = false;
+    return;
+  }
   index.value = 0;
   await loadWords();
   setStatus(`已切换到${getBookName(tag)}`, 'success');
@@ -714,8 +806,27 @@ const {
 async function updateDailyGoal(goal: number) {
   await setDailyGoal(goal);
   batchSize.value = goal;
+  if (isSettingsWindow && !isMobile) {
+    sendRoundCommand('goal', goal);
+    setStatus(`每日目标已更新为 ${goal} 词`, 'success');
+    return;
+  }
   await loadWords(); // 重新加载以应用新目标
   setStatus(`每日目标已更新为 ${goal} 词`, 'success');
+}
+
+/** 学习顺序是持久化设置；切换后立即重新抽取当前轮次。 */
+async function updateLearningOrder(shuffle: boolean): Promise<void> {
+  if (shuffleWords.value === shuffle) return;
+  shuffleWords.value = shuffle;
+  await setSetting('shuffle_words', shuffle ? '1' : '0');
+  if (isSettingsWindow && !isMobile) {
+    sendRoundCommand('shuffle', shuffle);
+    setStatus(shuffle ? '已开启随机学习' : '已恢复词表顺序', 'success');
+    return;
+  }
+  await loadWords();
+  setStatus(shuffle ? '已开启随机学习' : '已恢复词表顺序', 'success');
 }
 
 function resetCardState(): void {
@@ -746,18 +857,44 @@ async function grade(g: 1 | 2 | 3 | 4): Promise<void> {
   }
 
   index.value += 1;
+  reviewedIds.value = new Set([...reviewedIds.value, current.value.id]);
   resetCardState();
 }
 
 /** 全部完成后再学一批 */
 async function loadMore(): Promise<void> {
-  batchSize.value += 10;
-  await loadWords();
+  if (loadingMore.value) return;
+  loadingMore.value = true;
+  try {
+    const additional = await listAdditionalWords(
+      loginUserId.value,
+      currentBook.value,
+      10,
+      words.value.map((word) => word.id),
+      shuffleWords.value
+    );
+    if (additional.length === 0) {
+      status.value = '没有更多待学单词';
+      return;
+    }
+    words.value.push(...additional);
+    resetCardState();
+    await nextTick();
+    await reportHitRegions();
+  } finally {
+    loadingMore.value = false;
+  }
 }
 
 /** 重新从第一词开始 */
 async function restartRound(): Promise<void> {
+  if (isSettingsWindow && !isMobile) {
+    sendRoundCommand('restart');
+    setStatus('已通知词卡重置本轮进度', 'success');
+    return;
+  }
   index.value = 0;
+  reviewedIds.value = new Set();
   resetCardState();
   status.value = loginUserId.value ? '已登录' : '离线学习';
 }
@@ -1061,6 +1198,7 @@ async function uninstallApp(): Promise<void> {
 async function startWindowDrag(e: PointerEvent): Promise<void> {
   // 只响应左键，避免和按钮点击冲突
   if (e.button !== 0) return;
+  if (isMobile) return;
   const target = e.target as HTMLElement;
   if (target.closest('button, input')) return;
   try {
@@ -1069,11 +1207,79 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
     console.warn('[DeskEnglish] 窗口拖拽失败:', err);
   }
 }
+
+/** 设置窗口的自定义标题栏控制 */
+async function minimizeSettingsWindow(): Promise<void> {
+  await appWindow.minimize().catch((err) => {
+    console.warn('[DeskEnglish] 最小化设置窗口失败:', err);
+  });
+}
+
+async function toggleSettingsMaximize(): Promise<void> {
+  try {
+    await appWindow.toggleMaximize();
+    settingsMaximized.value = await appWindow.isMaximized();
+  } catch (err) {
+    console.warn('[DeskEnglish] 切换设置窗口大小失败:', err);
+  }
+}
+
+async function closeSettingsWindow(): Promise<void> {
+  await hideWindow();
+}
 </script>
 
 <template>
-  <!-- ===== 设置窗口：左侧菜单 + 单页内容，普通系统窗口可正常点击/移动/关闭 ===== -->
-  <div v-if="isSettingsWindow" class="settings-shell">
+  <!-- ===== 设置窗口：自定义暗色标题栏 + 左侧菜单 + 单页内容 ===== -->
+  <div
+    v-if="isSettingsWindow && (!isMobile || showMobileSettings)"
+    class="settings-shell"
+    :class="{ 'has-custom-titlebar': !isMobile }"
+  >
+    <header
+      v-if="!isMobile"
+      class="settings-titlebar"
+      @pointerdown="startWindowDrag"
+      @dblclick="toggleSettingsMaximize"
+    >
+      <div class="settings-titlebar-brand">
+        <span class="settings-titlebar-mark">D</span>
+        <span>桌面词点</span>
+        <small>设置</small>
+      </div>
+      <div class="settings-window-controls" @pointerdown.stop @dblclick.stop>
+        <button
+          class="settings-window-btn"
+          title="最小化"
+          aria-label="最小化设置窗口"
+          @click="minimizeSettingsWindow"
+        >
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" /></svg>
+        </button>
+        <button
+          class="settings-window-btn"
+          :title="settingsMaximized ? '还原' : '最大化'"
+          :aria-label="settingsMaximized ? '还原设置窗口' : '最大化设置窗口'"
+          @click="toggleSettingsMaximize"
+        >
+          <svg v-if="settingsMaximized" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M4 2h6v6H8V4H4V2zM2 4h4v6H2V4z" />
+          </svg>
+          <svg v-else viewBox="0 0 12 12" aria-hidden="true">
+            <rect x="2" y="2" width="8" height="8" />
+          </svg>
+        </button>
+        <button
+          class="settings-window-btn settings-window-close"
+          title="关闭"
+          aria-label="关闭设置窗口"
+          @click="closeSettingsWindow"
+        >
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2.5 2.5 7 7M9.5 2.5l-7 7" /></svg>
+        </button>
+      </div>
+    </header>
+
     <aside class="settings-rail">
       <div class="rail-brand">
         <span class="rail-mark">D</span>
@@ -1081,6 +1287,13 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
           <b>桌面词点</b>
           <small>DESK ENGLISH</small>
         </span>
+        <button
+          v-if="isMobile"
+          class="mobile-settings-back"
+          @click="showMobileSettings = false"
+        >
+          返回学习
+        </button>
       </div>
 
       <nav class="rail-nav" aria-label="设置分类">
@@ -1151,6 +1364,29 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
         </div>
 
         <div class="field-group">
+          <h2 class="group-title">学习顺序</h2>
+          <div class="panel">
+            <div class="inline-row">
+              <div>
+                <div class="row-label">单词顺序</div>
+                <div class="row-desc">
+                  {{ shuffleWords ? '每轮从当前词库随机抽取，不再总从 A 开始' : '按词表顺序学习' }}
+                </div>
+              </div>
+              <div class="segmented" role="group" aria-label="学习顺序">
+                <button :aria-pressed="!shuffleWords" @click="updateLearningOrder(false)">
+                  顺序
+                </button>
+                <button :aria-pressed="shuffleWords" @click="updateLearningOrder(true)">
+                  随机
+                </button>
+              </div>
+            </div>
+            <p class="hint">切换后当前轮次会重新加载；已产生的复习记录不会删除。</p>
+          </div>
+        </div>
+
+        <div class="field-group">
           <h2 class="group-title">词库</h2>
           <div class="book-grid">
             <button
@@ -1168,6 +1404,16 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
             </button>
           </div>
           <p class="hint">切换词库不影响已学进度，每本独立计算。</p>
+          <div class="dictionary-entry">
+            <div>
+              <div class="dictionary-entry-title">查专业词典</div>
+              <div class="dictionary-entry-desc">医学 · 法律 · 金融 · 经济 · 计算机，只查不背</div>
+            </div>
+            <button class="btn dictionary-entry-btn" @click="openSearch">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              搜索术语
+            </button>
+          </div>
           <div class="import-entry">
             <button class="btn import-entry-btn" @click="openWordbookImport">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
@@ -1222,8 +1468,12 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
           <div class="panel">
             <div class="inline-row">
               <div>
-                <div class="row-label">{{ words.length }} 词 · 已复习 {{ index }} 词</div>
-                <div class="row-desc">重新开始会重置本轮顺序，不删除记忆记录</div>
+                <div class="row-label">{{ settingsRoundTotal }} 词 · 已复习 {{ settingsRoundReviewed }} 词</div>
+                <div v-if="isMobile" class="row-desc">这里显示当前全屏学习页的本轮进度</div>
+                <div v-else-if="roundWasExtended" class="row-desc">
+                  每日目标是 {{ batchSize }} 词；点“再学 10 个”已把本轮追加到 {{ settingsRoundTotal }} 词
+                </div>
+                <div v-else class="row-desc">重新开始会重置本轮顺序，不删除记忆记录</div>
               </div>
               <button class="btn" @click="restartRound">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
@@ -1233,42 +1483,6 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
           </div>
         </div>
 
-        <div v-if="isMobile" class="field-group">
-          <h2 class="group-title">Android 悬浮词卡</h2>
-          <div class="panel">
-            <div class="inline-row">
-              <div>
-                <div class="row-label">{{ overlayRunning ? '正在桌面显示' : '在其他应用上方背单词' }}</div>
-                <div class="row-desc">
-                  {{ overlayPermission ? '悬浮窗权限已授予' : '首次使用需要授予“显示在其他应用上层”权限' }}
-                </div>
-              </div>
-              <span class="status-pill"><span class="status-dot"></span>{{ overlayRunning ? '运行中' : '已停止' }}</span>
-            </div>
-            <div class="panel-actions">
-              <button
-                v-if="!overlayPermission"
-                class="btn btn-primary"
-                :disabled="overlayBusy"
-                @click="requestOverlayPermission"
-              >去授权</button>
-              <button
-                v-else-if="!overlayRunning"
-                class="btn btn-primary"
-                :disabled="overlayBusy"
-                @click="startMobileOverlay"
-              >启动悬浮卡</button>
-              <button
-                v-else
-                class="btn"
-                :disabled="overlayBusy"
-                @click="stopMobileOverlay"
-              >停止悬浮卡</button>
-              <button class="btn" :disabled="overlayBusy" @click="refreshOverlayStatus">刷新状态</button>
-            </div>
-            <div v-if="overlayMessage" class="overlay-status info" role="status">{{ overlayMessage }}</div>
-          </div>
-        </div>
       </section>
 
       <!-- AI 释义 -->
@@ -1282,8 +1496,7 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
           <div class="panel">
             <span class="status-pill"><span class="status-dot"></span>{{ aiStateText }}</span>
             <p class="hint">
-              在单词卡点 AI 图标即可取释义。请求直接从这台设备发给所选厂商，
-              不经过我们的服务器，也不需要登录。
+              在单词卡点 AI 图标即可获取释义。使用前请在下方配置并保存一个可用模型。
             </p>
           </div>
         </div>
@@ -1669,10 +1882,10 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
   </div>
 
   <!-- ===== 浮窗：置顶、可穿透、可拖拽 ===== -->
-  <div v-else class="float-window">
+  <div v-else class="float-window" :class="{ 'mobile-learning-shell': isMobile }">
     <div
       class="card"
-      :class="{ wide: isWide }"
+      :class="{ wide: isWide && !isMobile, mobile: isMobile }"
       :style="{ '--card-alpha': cardAlpha }"
       ref="cardRef"
     >
@@ -1690,37 +1903,64 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
         </div>
         <div class="handle-actions">
           <button
-            class="icon-btn-mini"
-            @click="toggleShape"
-            :title="isWide ? '切回竖版卡片' : '切换为横长卡片'"
+            v-if="isMobile"
+            class="mobile-settings-trigger"
+            title="设置"
+            aria-label="打开设置"
+            @click="focusSettingsTab('study')"
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <rect v-if="isWide" x="7" y="3" width="10" height="18" rx="2" />
-              <rect v-else x="3" y="7" width="18" height="10" rx="2" />
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21H9.6v-.1A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3V9.6h.1A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3h4v.1A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.1.4.3.7.6 1 .3.3.7.4 1.1.4h.1v4h-.1a1.7 1.7 0 0 0-1.7.6z" />
             </svg>
           </button>
-          <button
-            class="icon-btn-mini"
-            @click="openAccountTab"
-            title="账号设置"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
-          </button>
-          <button
-            class="icon-btn-mini"
-            :class="{ 'is-active': pinned }"
-            @click="togglePin"
-            :title="pinned ? '取消置顶：让浮窗不再压住其他窗口' : '置顶浮窗'"
-          >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 2h6l-1 6 3 4v2H7v-2l3-4-1-6z"/></svg>
-          </button>
-          <button class="icon-btn-mini" @click="hideWindow" title="隐藏到托盘">—</button>
+          <template v-else>
+            <button
+              class="icon-btn-mini"
+              @click="toggleShape"
+              :title="isWide ? '切回竖版卡片' : '切换为横长卡片'"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <rect v-if="isWide" x="7" y="3" width="10" height="18" rx="2" />
+                <rect v-else x="3" y="7" width="18" height="10" rx="2" />
+              </svg>
+            </button>
+            <button
+              class="icon-btn-mini"
+              @click="openAccountTab"
+              title="账号设置"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg>
+            </button>
+            <button
+              class="icon-btn-mini"
+              :class="{ 'is-active': pinned }"
+              @click="togglePin"
+              :title="pinned ? '取消置顶：让浮窗不再压住其他窗口' : '置顶浮窗'"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 2h6l-1 6 3 4v2H7v-2l3-4-1-6z"/></svg>
+            </button>
+            <button class="icon-btn-mini" @click="hideWindow" title="隐藏到托盘">—</button>
+          </template>
         </div>
       </div>
 
       <!-- 学习区 -->
       <template v-if="current">
-        <div class="word-stage" :key="current.id">
+        <div class="learning-layout" :class="{ 'has-definition': showDefinition }">
+          <div class="word-stage" :key="current.id">
+          <button
+            v-if="index > 0"
+            class="stage-nav stage-nav-prev"
+            title="上一个词 (←)"
+            aria-label="上一个词"
+            @click="stepWord(-1)"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+          </button>
+
           <div class="word">{{ current.word }}</div>
           <div class="phonetic">{{ current.phonetic ?? '' }}</div>
 
@@ -1750,19 +1990,32 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
               </div>
             </div>
           </div>
-        </div>
 
-        <GradeBar
-          :show-definition="showDefinition"
-          :ai-active="aiVisible && Boolean(aiText) && !aiLoading"
-          :ai-loading="aiLoading"
-          :show-search="showSearch"
-          @speak="speak"
-          @flip="flip"
-          @ask-ai="askAi"
-          @search="openSearch"
-          @grade="grade"
-        />
+          <button
+            v-if="index < words.length - 1"
+            class="stage-nav stage-nav-next"
+            title="下一个词 (→)"
+            aria-label="下一个词"
+            @click="stepWord(1)"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
+          </button>
+          </div>
+
+          <GradeBar
+            :show-definition="showDefinition"
+            :ai-active="aiVisible && Boolean(aiText) && !aiLoading"
+            :ai-loading="aiLoading"
+            :show-search="showSearch"
+            @speak="speak"
+            @flip="flip"
+            @ask-ai="askAi"
+            @search="openSearch"
+            @grade="grade"
+          />
+        </div>
       </template>
 
       <!-- 完成态：有下一步引导，不是死胡同 -->
@@ -1771,8 +2024,10 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
           <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 13 4 4L19 7"/></svg>
         </div>
         <div class="done-title">本轮完成</div>
-        <div class="done-sub">已复习 {{ index }} 个单词</div>
-        <button @click="loadMore">再学 10 个</button>
+        <div class="done-sub">已复习 {{ reviewedIds.size }} 个单词</div>
+        <button :disabled="loadingMore" @click="loadMore">
+          {{ loadingMore ? '加载中…' : '再学 10 个' }}
+        </button>
       </div>
 
       <!-- 状态栏：用户友好文案，不含设备 ID；右侧是词库切换入口 -->
@@ -1855,6 +2110,7 @@ async function startWindowDrag(e: PointerEvent): Promise<void> {
           <li>点单词或按空格显示释义，再按 1-4 评分</li>
           <li>右上角图钉控制是否压在其他窗口上方</li>
           <li>底部状态栏右侧可切换词库</li>
+          <li>点「查专业词」可搜索医学、法律、金融、经济、计算机术语，只查不背</li>
         </ul>
         <button class="primary-btn" @click="dismissGuide">知道了</button>
       </div>

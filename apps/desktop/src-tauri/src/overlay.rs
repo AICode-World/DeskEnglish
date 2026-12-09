@@ -209,5 +209,5 @@ pub use desktop_impl::{
 
 // 移动端没有桌面浮窗：本模块的四个函数只在 `#[cfg(desktop)]` 下编译。
 // commands.rs 里引用它们的命令在移动端不注册（见 lib.rs 的 invoke_handler），
-// 前端调用时拿到的是 Tauri 的 no such command，与 android_overlay_bridge
+// 前端调用时拿到的是 Tauri 的 no such command
 // 明确返回 BRIDGE_UNAVAILABLE 的口径一致。

@@ -3,7 +3,6 @@
  * 职责：透明浮窗、点击穿透与命中检测、托盘、快捷键、TTS 桥接、凭据存储
  * 注意：这里只写系统级能力，业务逻辑全部在前端 TS
  */
-mod android_overlay_bridge;
 mod commands;
 mod db_seed;
 mod diagnostics;
@@ -37,7 +36,7 @@ pub fn run() {
     let builder = builder
         .plugin(mobile_services::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
-        // AI 直连：用户自带密钥时由 Rust 层请求厂商接口，避免 webview 跨域拦截
+        // AI 请求由原生层发出，避免 webview 跨域拦截
         .plugin(tauri_plugin_http::init())
         // 外链：设置页里的「去申请密钥」需要在系统浏览器打开
         .plugin(tauri_plugin_opener::init());
@@ -54,7 +53,7 @@ pub fn run() {
         .invoke_handler(build_invoke_handler())
         .setup(|app| {
             // 桌面端：初始化悬浮窗（配置见 tauri.conf.json）
-            // 移动端没有 pet 窗口（Android 用系统悬浮窗），必须跳过，
+            // 移动端没有 pet 窗口（Android 使用全屏学习页），必须跳过，
             // 否则 get_webview_window 返回 None 会让 expect 直接 panic。
             #[cfg(desktop)]
             {
@@ -116,12 +115,6 @@ fn build_invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync +
         sync_store::append_review_event,
         sync_store::apply_sync_result,
         commands::set_pet_shape,
-        android_overlay_bridge::overlay_permission_status,
-        android_overlay_bridge::request_overlay_permission,
-        android_overlay_bridge::start_floating_overlay,
-        android_overlay_bridge::stop_floating_overlay,
-        android_overlay_bridge::prefetch_overlay_batch,
-        android_overlay_bridge::drain_overlay_events,
         wordbook_import::preview_wordbook_import,
         wordbook_import::commit_wordbook_import,
     ]
@@ -142,12 +135,6 @@ fn build_invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync +
         secret_store::clear_ai_secret,
         sync_store::append_review_event,
         sync_store::apply_sync_result,
-        android_overlay_bridge::overlay_permission_status,
-        android_overlay_bridge::request_overlay_permission,
-        android_overlay_bridge::start_floating_overlay,
-        android_overlay_bridge::stop_floating_overlay,
-        android_overlay_bridge::prefetch_overlay_batch,
-        android_overlay_bridge::drain_overlay_events,
         wordbook_import::preview_wordbook_import,
         wordbook_import::commit_wordbook_import,
     ]

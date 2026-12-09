@@ -1,7 +1,7 @@
 {
   "$comment": "词库清单：CI 与本地构建都以此为准。新增词库需同步 apps/desktop/src-tauri/src/db_seed.rs 的 SEED_DBS。",
   "schema_version": 2,
-  "content_version": 2,
+  "content_version": 3,
   "$content_version_note": "词库内容版本。改动任何词库数据后必须 +1，并同步 db_seed.rs 的 SEED_VERSION，否则老用户收不到更新。",
   "sources": {
     "ecdict": {
@@ -15,6 +15,12 @@
       "url": "https://github.com/HikaruSama233/Chinese-English-dictionary-of-medical-and-health",
       "license": "未明确声明（源自 CNKI 抓取），分发前需自行确认",
       "note": "用于专业词典检索，不作为背单词词库"
+    },
+    "open_english_wordnet": {
+      "name": "Open English WordNet 2025",
+      "url": "https://github.com/globalwordnet/english-wordnet",
+      "license": "CC BY 4.0 + Princeton WordNet License",
+      "note": "法律、金融、经济、计算机领域的术语筛选与英文释义来源"
     }
   },
   "books": [
@@ -36,8 +42,8 @@
     {
       "file": "dictionary.db",
       "name": "专业词典",
-      "note": "医学/临床/中医/公共卫生等领域的术语检索库，供全局搜索使用，不参与复习调度",
-      "source": "汉英医疗卫生词典 + 诊断学大辞典"
+      "note": "医学、法律、金融、经济、计算机领域的术语检索库，仅供全局搜索，不进入背单词词库或 FSRS 复习调度",
+      "source": "汉英医疗卫生词典 + 诊断学大辞典 + Open English WordNet 2025 + ECDICT"
     }
   ]
 }

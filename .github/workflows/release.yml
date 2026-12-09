@@ -493,9 +493,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          # 真机市场基本只有 ARM。x86_64 / i686 主要服务于模拟器，
-          # 为它们一起打万能 APK 会重复携带多份 Rust 库和词库。
-          targets: aarch64-linux-android,armv7-linux-androideabi
+          # 只发布 64 位 ARM APK。现代 Android 真机均支持 arm64-v8a；
+          # 不再构建 armeabi-v7a，避免额外编译时间和多架构产物。
+          targets: aarch64-linux-android
 
       - uses: swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
@@ -566,10 +566,10 @@ jobs:
       - name: 初始化 Android 工程
         run: pnpm --filter @desk-english/desktop tauri android init
 
-      # 独立 Kotlin 悬浮窗模块在 src-tauri/android-native/ 入库，
-      # 但 gen/android 每次 init 都重建，因此要在 init 后重新接线（幂等）。
-      - name: 配置 Android 悬浮窗原生模块
-        run: python scripts/inject_android_overlay_module.py apps/desktop/src-tauri/gen/android
+      # gen/android 每次 init 都会重建。这里同时接线 Android 安全存储插件，
+      # 并把 src-tauri/icons/android 复制进最终 res，覆盖 Tauri 默认蓝黄图标。
+      - name: 配置 Android 原生模块与品牌图标
+        run: python scripts/inject_android_native_module.py apps/desktop/src-tauri/gen/android
 
       # gen/android 被 .gitignore 忽略，init 每次生成干净工程，
       # 所以签名配置必须在 init 之后、build 之前动态注入。
@@ -622,7 +622,7 @@ jobs:
           VITE_API_BASE: ${{ vars.VITE_API_BASE || 'https://deskenglish.com' }}
         run: >-
           pnpm --filter @desk-english/desktop tauri android build
-          --target aarch64 armv7
+          --target aarch64
           --split-per-abi
           --apk
 
@@ -664,15 +664,14 @@ jobs:
           while IFS= read -r APK; do
             case "$APK" in
               *arm64*) ABI="arm64-v8a" ;;
-              *armeabi-v7a*|*/arm/*|*app-arm-*) ABI="armeabi-v7a" ;;
-              *) echo "::error title=无法识别 APK 架构::$APK" >&2; exit 1 ;;
+              *) echo "::error title=发现非 arm64-v8a APK::$APK" >&2; exit 1 ;;
             esac
             TARGET="artifacts/android/DeskEnglish_${VERSION}_android_${ABI}.apk"
             cp "$APK" "$TARGET"
             found=$((found + 1))
           done < <(find apps/desktop/src-tauri/gen/android -name "*.apk" -type f | sort)
-          if [ "$found" -ne 2 ]; then
-            echo "::error title=APK 数量异常::预期 arm64-v8a 与 armeabi-v7a 各一个，实际 ${found} 个" >&2
+          if [ "$found" -ne 1 ]; then
+            echo "::error title=APK 数量异常::预期仅一个 arm64-v8a APK，实际 ${found} 个" >&2
             exit 1
           fi
           ls -la artifacts/android

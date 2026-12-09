@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""给 tauri android init 生成的工程注入独立 android-native 悬浮窗模块。
+"""给 tauri android init 生成的工程注入独立 android-native 原生模块。
 
 为什么需要这个脚本：
   gen/android 被 .gitignore 忽略，CI 每次 `tauri android init` 都重新生成
   干净的 settings.gradle / app/build.gradle.kts。手改生成文件不会进仓库、
   也不会留住，所以模块接线必须在 init 之后、build 之前由脚本动态注入。
 
+  android-native 目前只负责 Android Keystore 安全存储，不再包含悬浮窗。
   本脚本与 inject_android_signing.py 共存：后者锚定 android { / getByName("release")，
   本脚本锚定 include ':app' / dependencies { / compileSdk|targetSdk，互不冲突，
   两者执行顺序任意，重复执行均幂等。
 
 用法（CI，仓库根目录）：
-  python scripts/inject_android_overlay_module.py apps/desktop/src-tauri/gen/android
+  python scripts/inject_android_native_module.py apps/desktop/src-tauri/gen/android
 
 注入内容：
   settings.gradle     -> include ':android-native' + projectDir 指向 src-tauri/android-native
@@ -21,10 +22,12 @@
                           targetSdk 仍降到 34，不改变应用运行时行为
   gradle.properties   -> 仅保留 AGP 9 仍生效的过渡开关（旧 DSL / 独立 Kotlin 插件），
                           并主动清理 AGP 9 已移除、设置即致命的 legacy Variant API 开关
+  app/src/main/res    -> 覆盖 Tauri 模板默认图标，写入 src-tauri/icons/android
 """
 from __future__ import annotations
 
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -162,8 +165,56 @@ def inject_manifest_security(android_dir: Path) -> list[str]:
     return ["AndroidManifest 已禁止云备份与设备迁移"]
 
 
+def inject_brand_icons(android_dir: Path) -> list[str]:
+    """
+    用 src-tauri/icons/android 覆盖 tauri android init 生成的模板图标。
+
+    模板默认是蓝黄色图标；只运行 tauri icon 不会自动改已经生成的
+    gen/android/app/src/main/res，所以最终 APK 仍会带模板图标。
+    """
+    source = (
+        Path(__file__).resolve().parent.parent
+        / "apps"
+        / "desktop"
+        / "src-tauri"
+        / "icons"
+        / "android"
+    )
+    target = android_dir / "app" / "src" / "main" / "res"
+    if not source.is_dir():
+        raise SystemExit(f"找不到 Android 品牌图标目录: {source}")
+    if not target.is_dir():
+        raise SystemExit(f"找不到 Android 资源目录: {target}")
+
+    copied = 0
+    for file in source.rglob("*"):
+        if not file.is_file() or file.suffix.lower() not in {".png", ".xml"}:
+            continue
+        relative = file.relative_to(source)
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(file, destination)
+        copied += 1
+
+    adaptive = target / "mipmap-anydpi-v26" / "ic_launcher.xml"
+    round_adaptive = target / "mipmap-anydpi-v26" / "ic_launcher_round.xml"
+    if adaptive.is_file():
+        round_adaptive.write_text(adaptive.read_text(encoding="utf-8"), encoding="utf-8")
+
+    required = (
+        target / "mipmap-xxxhdpi" / "ic_launcher.png",
+        target / "mipmap-xxxhdpi" / "ic_launcher_foreground.png",
+        target / "mipmap-anydpi-v26" / "ic_launcher.xml",
+        target / "values" / "ic_launcher_background.xml",
+    )
+    missing = [str(path.relative_to(target)) for path in required if not path.is_file()]
+    if missing:
+        raise SystemExit(f"Android 品牌图标注入不完整，缺少: {missing}")
+    return [f"覆盖 Android 品牌图标 {copied} 个文件"]
+
+
 def inject_build(text: str) -> tuple[str, list[str]]:
-    """app/build.gradle.kts：降 SDK 版本 + 链接 android-native。幂等。"""
+    """app/build.gradle.kts：降 SDK 版本 + 链接 android-native 安全存储模块。幂等。"""
     steps: list[str] = []
 
     # 1. compileSdk：模板是 37，降到 CI 已安装的 36。
@@ -219,9 +270,10 @@ def main() -> int:
     if updated_properties != original_properties:
         properties.write_text(updated_properties, encoding="utf-8")
     manifest_steps = inject_manifest_security(android_dir)
+    icon_steps = inject_brand_icons(android_dir)
 
     print(f"已处理 {android_dir}（原生模块: {module_dir}）:")
-    for s in settings_steps + gradle_steps + properties_steps + manifest_steps:
+    for s in settings_steps + gradle_steps + properties_steps + manifest_steps + icon_steps:
         print(f"  - {s}")
     return 0
 

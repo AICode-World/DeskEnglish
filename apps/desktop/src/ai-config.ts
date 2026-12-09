@@ -7,9 +7,8 @@
 import { getSetting, setSetting } from './db';
 import { invoke } from '@tauri-apps/api/core';
 
-/** 服务商：server 表示「用服务端统一提供的额度」，其余为用户自带密钥 */
-export type AiProviderId =
-  | 'server'
+/** 可配置的模型服务商 */
+export type AiDirectProviderId =
   | 'deepseek'
   | 'qwen'
   | 'kimi'
@@ -18,9 +17,6 @@ export type AiProviderId =
   | 'anthropic'
   | 'custom-openai'
   | 'custom-anthropic';
-
-/** 直连服务商（不含 server） */
-export type AiDirectProviderId = Exclude<AiProviderId, 'server'>;
 
 export interface AiProviderPreset {
   id: AiDirectProviderId;

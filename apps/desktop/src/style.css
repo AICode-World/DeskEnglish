@@ -149,8 +149,18 @@ html, body, #app {
   color: var(--ink-3);
   letter-spacing: 0.02em;
 }
+
+/* 学习区容器：竖版按内容纵向排列，横版只改变网格，不改变按钮顺序。 */
+.learning-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 /* ---------- 主体：单词区（视觉焦点） ---------- */
 .word-stage {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -159,6 +169,40 @@ html, body, #app {
   min-height: 0;
   padding: 6px 0;
   animation: stage-in 0.28s ease-out;
+}
+
+/* 左右翻词热区：平时不抢注意力，鼠标进入或键盘聚焦时才显示箭头。 */
+.stage-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 3;
+  width: 30px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.86);
+  color: var(--ink-3);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: auto;
+  transition: opacity 0.16s ease, color 0.16s ease, background 0.16s ease,
+              border-color 0.16s ease, transform 0.16s ease;
+}
+.stage-nav svg { width: 17px; height: 17px; }
+.stage-nav-prev { left: -4px; }
+.stage-nav-next { right: -4px; }
+.stage-nav:hover,
+.stage-nav:focus-visible {
+  opacity: 1;
+  color: var(--brand-text);
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  transform: translateY(-50%) scale(1.04);
 }
 @keyframes stage-in {
   from { opacity: 0; transform: translateY(8px); }
@@ -211,6 +255,23 @@ html, body, #app {
   animation: fade-in 0.22s ease-out;
   overflow-y: auto;
   max-height: 190px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(77, 124, 15, 0.3) transparent;
+}
+.definition-panel::-webkit-scrollbar { width: 6px; }
+.definition-panel::-webkit-scrollbar-track { background: transparent; }
+.definition-panel::-webkit-scrollbar-thumb {
+  min-height: 28px;
+  border-radius: 999px;
+  background: rgba(77, 124, 15, 0.28);
+}
+.definition-panel::-webkit-scrollbar-thumb:hover {
+  background: rgba(77, 124, 15, 0.46);
+}
+.definition-panel::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* 词库释义：主释义 + 例句 */
@@ -340,6 +401,23 @@ html, body, #app {
   border-color: var(--brand);
   color: var(--brand-text);
 }
+
+/* 搜索不再只靠图标猜含义：主卡片直接显示“查专业词”。 */
+.icon-btn.search-pill {
+  width: auto;
+  padding: 0 10px 0 8px;
+  gap: 5px;
+  border-radius: 999px;
+  color: var(--brand-text);
+  background: var(--brand-soft);
+  border-color: rgba(77, 124, 15, 0.22);
+}
+.icon-btn.search-pill span {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
 .tool-row .spacer { flex: 1; }
 .shortcut-hint {
   font-size: 10px;
@@ -445,6 +523,7 @@ html, body, #app {
   cursor: pointer;
 }
 .done-state button:hover { background: var(--brand-soft); }
+.done-state button:disabled { opacity: 0.55; cursor: default; }
 
 /* ---------- 设置/登录覆盖层（覆盖卡片，不再是追加卡片） ---------- */
 .overlay {
@@ -713,43 +792,228 @@ html, body, #app {
   margin-top: 8px;
 }
 
-/* ---------- 横长形态：左侧单词、右侧操作区，高度压缩到 240 ----------
-   GradeBar 组件渲染为 .card 的两个兄弟节点（.tool-row / .grade-row），
-   用 grid 显式定位：进度条与拖拽条横跨顶部，状态栏横跨底部，
-   单词区占左列，GradeBar 的两个节点叠在右列同一格内（上下分布）。 */
+/* ---------- 横长形态 ----------
+   设计原则：
+   1. 单词、释义、四个工具按钮始终属于同一学习区，横向排布时不拆散；
+   2. 四个工具按钮固定在内容区底部，和竖版保持相同顺序；
+   3. 展开释义后才在右侧出现评分列，未展开时内容自然占满整宽；
+   4. 释义区域独立滚动，AI 气泡不会再挤压主按钮。 */
 .card.wide {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 168px;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 3px auto minmax(0, 1fr) auto;
-  column-gap: 14px;
   padding: 10px 14px 8px;
 }
 
 .card.wide .progress-track { grid-column: 1 / -1; grid-row: 1; }
 .card.wide .drag-handle { grid-column: 1 / -1; grid-row: 2; }
-.card.wide .word-stage { grid-column: 1; grid-row: 3; padding: 0; justify-content: center; }
+.card.wide .learning-layout {
+  grid-column: 1;
+  grid-row: 3;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  column-gap: 14px;
+}
+.card.wide .learning-layout.has-definition {
+  grid-template-columns: minmax(0, 1fr) 144px;
+}
+.card.wide .word-stage {
+  grid-column: 1;
+  grid-row: 1;
+  min-height: 0;
+  padding: 0 6px 0 0;
+  justify-content: center;
+  overflow: hidden;
+}
+.card.wide .learning-layout.has-definition .word-stage {
+  justify-content: flex-start;
+  align-items: center;
+}
+.card.wide .tool-row {
+  grid-column: 1;
+  grid-row: 2;
+  align-self: end;
+  padding-top: 5px;
+}
+.card.wide .grade-row {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  align-self: end;
+  min-height: 0;
+  flex-wrap: wrap;
+  margin-top: 0;
+}
 .card.wide .done-state { grid-column: 1; grid-row: 3; }
 .card.wide .status-bar {
   grid-column: 1 / -1; grid-row: 4; margin-top: 6px;
   border-top: 1px solid var(--line); padding-top: 7px;
 }
 
-/* GradeBar 两个根节点都落在右列第 3 行，靠上/靠下分布避免重叠 */
-.card.wide > .tool-row,
-.card.wide > .grade-row {
-  grid-column: 2;
-  grid-row: 3;
-  min-height: 0;
-}
-.card.wide > .tool-row { align-self: center; }
-/* 右列只有 168px，4 个圆按钮已占满；快捷键提示会溢出成一小截，横版直接隐藏 */
-.card.wide > .tool-row .shortcut-hint,
-.card.wide > .tool-row .spacer { display: none; }
-.card.wide > .grade-row { align-self: end; flex-wrap: wrap; }
-
 /* 横版字号收敛，避免 240px 高度里溢出 */
 .card.wide .word { font-size: 32px; }
 .card.wide .phonetic { margin-top: 3px; font-size: 13px; }
 .card.wide .reveal-hint { margin-top: 10px; }
-.card.wide .definition-panel { margin-top: 8px; max-height: 92px; }
+.card.wide .definition-panel {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  max-height: none;
+  margin-top: 6px;
+  padding-right: 3px;
+}
 .card.wide .definition-card { font-size: 13px; padding: 8px 10px; }
+
+@media (hover: none) {
+  .stage-nav { opacity: 0.62; }
+}
+
+/* ===== Android 全屏学习页：不再使用桌面浮窗的小卡片形态 ===== */
+.float-window.mobile-learning-shell {
+  height: 100vh;
+  height: 100dvh;
+  padding: 0;
+  background: #f6f9ed;
+}
+
+.mobile-learning-shell .card.mobile {
+  height: 100%;
+  padding:
+    calc(env(safe-area-inset-top) + 10px)
+    max(18px, env(safe-area-inset-right))
+    calc(env(safe-area-inset-bottom) + 12px)
+    max(18px, env(safe-area-inset-left));
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(180deg, #fbfdf5 0%, #f2f7e7 100%);
+  box-shadow: none;
+  user-select: none;
+}
+
+.mobile-learning-shell .progress-track {
+  height: 5px;
+  background: #e5ead9;
+}
+
+.mobile-learning-shell .drag-handle {
+  min-height: 46px;
+  padding: 10px 0 4px;
+  cursor: default;
+}
+
+.mobile-learning-shell .counter {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.mobile-learning-shell .nav-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+}
+
+.mobile-learning-shell .handle-actions {
+  gap: 6px;
+}
+
+.mobile-settings-trigger {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--ink-2);
+}
+.mobile-settings-trigger svg { width: 19px; height: 19px; }
+.mobile-settings-trigger:active { background: var(--brand-soft); color: var(--brand-text); }
+
+.mobile-learning-shell .learning-layout {
+  min-height: 0;
+}
+
+.mobile-learning-shell .word-stage {
+  padding: 18px 10px 10px;
+}
+
+.mobile-learning-shell .word {
+  font-size: clamp(46px, 14vw, 68px);
+  line-height: 1.08;
+  letter-spacing: -1.5px;
+}
+
+.mobile-learning-shell .phonetic {
+  margin-top: 10px;
+  font-size: 16px;
+}
+
+.mobile-learning-shell .reveal-hint {
+  margin-top: 22px;
+  padding: 11px 20px;
+  font-size: 14px;
+}
+
+.mobile-learning-shell .definition-panel {
+  max-height: 42dvh;
+  margin-top: 18px;
+}
+
+.mobile-learning-shell .definition-card,
+.mobile-learning-shell .ai-bubble {
+  font-size: 15px;
+  border-radius: 14px;
+}
+
+.mobile-learning-shell .stage-nav {
+  width: 38px;
+  height: 64px;
+  border-radius: 15px;
+  opacity: 0.58;
+}
+.mobile-learning-shell .stage-nav-prev { left: -8px; }
+.mobile-learning-shell .stage-nav-next { right: -8px; }
+
+.mobile-learning-shell .tool-row {
+  gap: 9px;
+  padding-top: 10px;
+}
+
+.mobile-learning-shell .icon-btn {
+  width: 44px;
+  height: 44px;
+}
+
+.mobile-learning-shell .icon-btn.search-pill {
+  min-width: 112px;
+  padding: 0 14px 0 11px;
+}
+.mobile-learning-shell .icon-btn.search-pill span { font-size: 12px; }
+
+.mobile-learning-shell .shortcut-hint {
+  display: none;
+}
+
+.mobile-learning-shell .grade-row {
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.mobile-learning-shell .grade-btn {
+  min-height: 50px;
+  font-size: 14px;
+  border-radius: 13px;
+}
+
+.mobile-learning-shell .status-bar {
+  margin-top: 10px;
+  font-size: 11px;
+}
+
+.mobile-learning-shell .book-chip {
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
+}

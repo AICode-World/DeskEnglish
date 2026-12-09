@@ -142,7 +142,6 @@ export function useAiExplain(deps: AiExplainDeps) {
     deps.notify({
       message: 'AI 配置已保存',
       warn: false,
-      detail: `AI 释义将直连 ${aiDraftPreset.value.label}`,
     });
     return null;
   }

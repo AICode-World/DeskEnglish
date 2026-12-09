@@ -308,7 +308,7 @@ fn build_rows(raw: Vec<RawRow>) -> (Vec<ImportRow>, Vec<ImportError>, usize) {
 
 // ── 数据库辅助 ────────────────────────────────────────────────────────────
 
-/// 与 db_seed.rs / android_overlay_bridge.rs 完全一致：配置目录下的 words.db。
+/// 与 db_seed.rs 完全一致：配置目录下的 words.db。
 /// max_connections(1) 复用同一个池；事务期间只 acquire 一条连接。
 async fn open_import_db_pool(app: &AppHandle) -> Result<sqlx::SqlitePool, String> {
     let config_dir = app

@@ -3,9 +3,12 @@
 #
 # 流程：
 #   1. 下载 ECDICT（77 万词条，MIT）到 .cache/
-#   2. 下载医学词典 7z 到 .cache/ 并用 py7zr 解压
-#   3. 构建 13 个考试词库 + 1 个专业词典库
-#   4. 任一步骤数据源不可用时，退化为演示词库并明确告警
+#   2. 下载 Open English WordNet 2025 到 .cache/
+#   3. 下载医学词典 7z 到 .cache/ 并用 py7zr 解压
+#   4. 构建 13 个考试词库 + 1 个专业词典库
+#
+# 构建是确定性的：缺少任何正式数据源都直接失败。早期演示词表已删除，
+# 不允许用少量占位数据覆盖正式词库。
 #
 # 用法：
 #   bash scripts/prepare_resources.sh          # 正常构建（联网）
@@ -29,14 +32,14 @@ mkdir -p "$CACHE" "$RES"
 ECDICT_CSV="$CACHE/ecdict.csv"
 ECDICT_URL="https://raw.githubusercontent.com/skywind3000/ECDICT/master/ecdict.csv"
 
+WORDNET_XML="$CACHE/english-wordnet-2025.xml.gz"
+WORDNET_URL="https://en-word.net/static/english-wordnet-2025.xml.gz"
+
 MED_BASE="https://raw.githubusercontent.com/HikaruSama233/Chinese-English-dictionary-of-medical-and-health/master"
 DIAG_7Z="$CACHE/diagnoseData.7z"
 HYG_7Z="$CACHE/medicalHygienDict.7z"
 DIAG_TSV="$CACHE/med_diag/diagnoseData0.tsv"
 HYG_TXT="$CACHE/med_hyg/medicalHygienDict.txt"
-
-have_ecdict=0
-have_med=0
 
 download() {
   # $1=url $2=out
@@ -53,15 +56,23 @@ download() {
   return 0
 }
 
-echo "== 1/4 获取 ECDICT =="
-if download "$ECDICT_URL" "$ECDICT_CSV"; then
-  echo "  ECDICT 就绪 ($(du -h "$ECDICT_CSV" | cut -f1))"
-  have_ecdict=1
-else
-  echo "  [WARN] ECDICT 不可用，将退化为演示词库"
+echo "== 1/5 获取 ECDICT =="
+if ! download "$ECDICT_URL" "$ECDICT_CSV"; then
+  echo "[FAIL] ECDICT 不可用。"
+  echo "       联网运行，或把 ecdict.csv 放到 $ECDICT_CSV 后使用 --offline。"
+  exit 1
 fi
+echo "  ECDICT 就绪 ($(du -h "$ECDICT_CSV" | cut -f1))"
 
-echo "== 2/4 获取医学词典 =="
+echo "== 2/5 获取 Open English WordNet 2025 =="
+if ! download "$WORDNET_URL" "$WORDNET_XML"; then
+  echo "[FAIL] Open English WordNet 2025 不可用。"
+  echo "       联网运行，或把 english-wordnet-2025.xml.gz 放到 $WORDNET_XML 后使用 --offline。"
+  exit 1
+fi
+echo "  Open English WordNet 2025 就绪 ($(du -h "$WORDNET_XML" | cut -f1))"
+
+echo "== 3/5 获取医学词典 =="
 NEED_MED=0
 if [ ! -s "$DIAG_TSV" ] || [ ! -s "$HYG_TXT" ]; then
   NEED_MED=1
@@ -84,34 +95,26 @@ PY
   fi
 fi
 if [ -s "$DIAG_TSV" ] || [ -s "$HYG_TXT" ]; then
-  have_med=1
   echo "  医学词典就绪"
 else
-  echo "  [WARN] 医学词典不可用，将跳过专业词典库"
+  echo "[FAIL] 医学词典不可用。"
+  echo "       联网运行，或在 .cache/ 准备解压后的医学词典后使用 --offline。"
+  exit 1
 fi
 
-echo "== 3/4 构建词库 =="
-if [ "$have_ecdict" = "1" ]; then
-  python3 scripts/build_from_ecdict.py --ecdict "$ECDICT_CSV" || exit 1
-else
-  echo "  使用演示词库（不是正式数据）"
-  python3 scripts/build_wordbanks.py --demo-only || exit 1
-  # 演示模式下若词典数据缺失，清掉可能残留的旧词典库以免校验失败
-  if [ "$have_med" = "0" ] && [ ! -f "$RES/dictionary.db" ]; then
-    echo "  提示: 无 dictionary.db，全局搜索将只覆盖考试词库"
-  fi
-fi
+echo "== 4/5 构建考试词库 =="
+python3 scripts/build_from_ecdict.py --ecdict "$ECDICT_CSV" || exit 1
 
-echo "== 4/4 构建专业词典库 =="
-if [ "$have_med" = "1" ]; then
-  DIAG_ARG=""
-  HYG_ARG=""
-  [ -s "$DIAG_TSV" ] && DIAG_ARG="--diag $DIAG_TSV"
-  [ -s "$HYG_TXT" ] && HYG_ARG="--hygien $HYG_TXT"
-  python3 scripts/build_dictionary.py $DIAG_ARG $HYG_ARG || exit 1
-else
-  echo "  跳过（无数据源）"
-fi
+echo "== 5/5 构建专业词典库 =="
+DIAG_ARG=""
+HYG_ARG=""
+[ -s "$DIAG_TSV" ] && DIAG_ARG="--diag $DIAG_TSV"
+[ -s "$HYG_TXT" ] && HYG_ARG="--hygien $HYG_TXT"
+python3 scripts/build_dictionary.py \
+  $DIAG_ARG \
+  $HYG_ARG \
+  --wordnet "$WORDNET_XML" \
+  --ecdict "$ECDICT_CSV" || exit 1
 
 echo
 echo "词库产物:"

@@ -27,6 +27,8 @@ MANIFEST = os.path.join(ROOT, "scripts", "wordbank_manifest.json")
 WORD_REQUIRED = ["id", "word", "phonetic", "definition", "book_tag"]
 # 词典库必须具备的列
 DICT_REQUIRED = ["term", "term_lower", "zh", "field", "definition"]
+# 产品声明必须提供的专业词典领域。更多细分子领域（clinical/tcm 等）允许存在。
+DICT_REQUIRED_FIELDS = {"medical", "legal", "finance", "economics", "computer"}
 
 problems = []
 notes = []
@@ -179,6 +181,13 @@ def check_wordbooks(books):
                         fname, tag, sorted(tags)
                     )
                 )
+            professional_in_book = tags & DICT_REQUIRED_FIELDS
+            if professional_in_book:
+                problems.append(
+                    "{} 把专业词典领域错误写进了背单词词库: {}".format(
+                        fname, sorted(professional_in_book)
+                    )
+                )
 
             # 词库内部重复（同一本书里同一个词出现两次）
             dup = conn.execute(
@@ -233,6 +242,24 @@ def check_dictionaries(dicts):
                 "SELECT field, COUNT(*) FROM dictionary GROUP BY field "
                 "ORDER BY COUNT(*) DESC"
             ).fetchall()
+            field_names = {row[0] for row in fields}
+            missing_fields = sorted(DICT_REQUIRED_FIELDS - field_names)
+            if missing_fields:
+                problems.append(
+                    "{} 缺少专业领域: {}".format(fname, missing_fields)
+                )
+
+            # 同一领域内同一个不区分大小写的术语只能有一条，避免搜索结果重复。
+            duplicate_count = conn.execute(
+                "SELECT COUNT(*) FROM ("
+                "SELECT field, term_lower FROM dictionary "
+                "GROUP BY field, term_lower HAVING COUNT(*) > 1)"
+            ).fetchone()[0]
+            if duplicate_count:
+                problems.append(
+                    "{} 有 {} 个领域内重复术语".format(fname, duplicate_count)
+                )
+
             notes.append("  {:<16s} {:>6d} 条  领域: {}".format(
                 fname, n, ", ".join("{}={}".format(f, c) for f, c in fields)
             ))

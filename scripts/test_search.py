@@ -7,8 +7,9 @@
 然后按 searchAll() 的语义执行查询，确认：
   1. 英文前缀匹配命中
   2. 中文释义包含匹配命中
-  3. 专业词典术语可检索
+  3. 医学、法律、金融、经济、计算机术语均可检索
   4. 排序符合预期（完全匹配优先，再按长度）
+  5. 专业词典没有混入背单词词库
 """
 # 修正 Windows 控制台编码，避免 print 中文时 UnicodeEncodeError
 import console_utf8  # noqa: F401
@@ -108,20 +109,19 @@ def main():
         print("runtime dict   :", nd)
         print()
 
-        # 说明：algorithm 在 ECDICT 中没有任何考试标签，因此不在任何考试词库，
-# 也不在医学词典里 —— 搜不到是数据本身属性，不作为失败条件。
         must_hit = [
             ("esc", "英文前缀"),
             ("diagnosis", "英文完整词"),
             ("诊断", "中文释义"),
             ("abandon", "考试词"),
-            ("法律", "中文-法律"),
             ("fever", "医学词典"),
+            ("contract", "法律词典"),
+            ("stock market", "金融词典"),
+            ("marginal utility", "经济词典"),
+            ("machine learning", "计算机词典"),
         ]
-        # 允许无结果（用于确认不会误报错）
         may_miss = [
-            ("algorithm", "无考试标签的词"),
-            ("zzzqqq", "完全不存在的词"),
+            ("zzzqqq", "确认不存在的词不会误报"),
         ]
 
         ok = True
@@ -141,6 +141,28 @@ def main():
                 print("       [词库] {:<18s} {:<34s} {}".format(w[0], books, (w[2] or "")[:36]))
             for d in dicts[:2]:
                 print("       [词典] {:<18s} {} ({})".format(d[0], (d[1] or "")[:28], d[2]))
+
+        print()
+        required_fields = ("medical", "legal", "finance", "economics", "computer")
+        field_counts = dict(conn.execute(
+            "SELECT field, COUNT(*) FROM dictionary GROUP BY field"
+        ).fetchall())
+        for field in required_fields:
+            count = field_counts.get(field, 0)
+            print("[{}] 专业领域 {:<10s} {:>5d} 条".format(
+                "OK  " if count else "FAIL", field, count))
+            if not count:
+                ok = False
+
+        leaked = conn.execute(
+            "SELECT COUNT(*) FROM english_study_words "
+            "WHERE book_tag IN ('medical','legal','finance','economics','computer')"
+        ).fetchone()[0]
+        if leaked:
+            print("[FAIL] 有 {} 个专业词典条目混入背单词词库".format(leaked))
+            ok = False
+        else:
+            print("[OK] 专业词典没有混入 english_study_words")
 
         # 去重校验：同一个词不应在词库结果里出现两次
         words, _ = search(conn, "esc", limit=40)
